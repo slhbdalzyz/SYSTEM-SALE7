@@ -3558,3 +3558,85 @@ describe("deeper reports: customers, debts, expenses, margins, suppliers, contro
     expect((await call("PUT", "/settings/report-favs", till, favs)).status).toBe(403);
   });
 });
+
+describe("charts: busy hours, days split by payment and department, tapping into a chart, goals, home layout", () => {
+  let o: string;
+  let till: string;
+  let shift: string;
+  let store: string;
+  let tea: { id: string; piece: string };
+  let pen: { id: string; piece: string };
+  let cat: string;
+  let cashier: string;
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(new Date());
+  const libya = (d: Date) => ({
+    hour: Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Tripoli", hour: "2-digit", hour12: false }).format(d)) % 24,
+    dow: new Date(`${new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(d)}T12:00:00Z`).getUTCDay(),
+  });
+  const sale = (p: { id: string; piece: string }, qty: number, price: number, pay: string, paid = qty * price) => ({
+    id: randomUUID(), number: `H-${randomUUID().slice(0, 6).toUpperCase()}`, shiftId: shift, createdAt: new Date().toISOString(),
+    lines: [{ productId: p.id, unitId: p.piece, name: "x", qtyMilli: qty * 1000, priceMinor: price, discountMinor: 0 }],
+    payments: [{ method: pay, amountMinor: paid }], totalMinor: qty * price, changeMinor: paid - qty * price,
+  });
+
+  it("sets up a shop with an item in a department and one without", async () => {
+    const own = async (url: string, body: object) => (await app.inject({ method: "POST", url, payload: body, remoteAddress: "10.0.0.146" })).json();
+    const reg = await own("/auth/register", { businessName: "محل الرسوم", storeName: "الرئيسي", ownerName: "هدى", email: "charts@test.ly", password: "password123" });
+    o = reg.token;
+    store = reg.storeId;
+    cat = (await call("POST", "/categories", o, { name: "مشروبات ساخنة" })).body.id;
+    const p1 = (await call("POST", "/products", o, { name: "شاهي", categoryId: cat, costMinor: 3000, units: [{ name: "علبة", priceMinor: 5000, isBase: true }] })).body;
+    tea = { id: p1.id, piece: p1.units[0].id };
+    const p2 = (await call("POST", "/products", o, { name: "قلم", costMinor: 500, units: [{ name: "حبة", priceMinor: 1000, isBase: true }] })).body;
+    pen = { id: p2.id, piece: p2.units[0].id };
+    const d = await call("POST", "/devices", o, { storeId: store, name: "كاشير" });
+    const u = await call("POST", "/users", o, { name: "رنا", role: "cashier", pin: "2468" });
+    cashier = u.body.id;
+    till = (await own("/auth/pin", { deviceToken: d.body.deviceToken, userId: u.body.id, pin: "2468" })).token;
+    shift = randomUUID();
+    expect((await call("POST", "/shifts/open", till, { id: shift, openingCashMinor: 0 })).status).toBe(200);
+    const r = await call("POST", "/sales/batch", till, { sales: [sale(tea, 2, 5000, "cash", 12000), sale(pen, 3, 1000, "card"), sale(tea, 1, 5000, "card")] });
+    expect(r.body.results.every((x: { status: string }) => x.status === "accepted")).toBe(true);
+  });
+
+  it("splits the day by payment (cash less change), by department and gives the hour-by-weekday map", async () => {
+    const r = (await call("GET", `/reports/period?from=${day}&to=${day}`, o)).body;
+    const { hour, dow } = libya(new Date());
+    expect(r.heat).toEqual([{ dow, hour, sales_count: 3, total_minor: 18000 }]);
+    const m = Object.fromEntries(r.byDay.method.map((x: { key: string; value: number }) => [x.key, x.value]));
+    expect(m).toEqual({ cash: 10000, card: 8000 });
+    const c = Object.fromEntries(r.byDay.category.map((x: { key: string; value: number }) => [x.key, x.value]));
+    expect(c).toEqual({ [cat]: 15000, none: 3000 });
+    expect(r.byDay.store).toEqual([{ day, key: store, name: "الرئيسي", value: 18000 }]);
+    expect(r.byCashier[0]).toMatchObject({ user_id: cashier, name: "رنا" });
+    // One branch asked for: no split by branch.
+    expect((await call("GET", `/reports/period?from=${day}&to=${day}&storeId=${store}`, o)).body.byDay.store).toEqual([]);
+  });
+
+  it("opens the invoices behind a chart: an hour and weekday, a department", async () => {
+    const { hour, dow } = libya(new Date());
+    const at = (await call("GET", `/invoices?from=${day}&to=${day}&hour=${hour}&dow=${dow}`, o)).body;
+    expect(at.rows).toHaveLength(3);
+    expect((await call("GET", `/invoices?from=${day}&to=${day}&hour=${(hour + 1) % 24}`, o)).body.rows).toHaveLength(0);
+    expect((await call("GET", `/invoices?from=${day}&to=${day}&categoryId=${cat}`, o)).body.rows).toHaveLength(2);
+    expect((await call("GET", `/invoices?from=${day}&to=${day}&categoryId=none`, o)).body.rows).toHaveLength(1);
+    const items = (await call("GET", `/reports/category-items?from=${day}&to=${day}&categoryId=${cat}`, o)).body;
+    expect(items).toEqual([{ productId: tea.id, name: "x", weighted: false, qtyMilli: 3000, totalMinor: 15000, profitMinor: 6000 }]);
+    expect((await call("GET", `/reports/category-items?from=${day}&to=${day}&categoryId=none`, o)).body[0]).toMatchObject({ productId: pen.id, totalMinor: 3000 });
+    expect((await call("GET", `/reports/category-items?from=${day}&to=${day}&categoryId=${cat}`, till)).status).toBe(403);
+  });
+
+  it("keeps the sales targets and the home page's order", async () => {
+    const g = await call("PATCH", "/settings/goals", o, { monthlyMinor: 5_000_000, dailyMinor: 200_000, byStore: { [store]: 3_000_000 } });
+    expect(g.body.goals).toEqual({ monthlyMinor: 5_000_000, dailyMinor: 200_000, byStore: { [store]: 3_000_000 } });
+    expect((await call("PATCH", "/settings/goals", till, { monthlyMinor: 1 })).status).toBe(403);
+    expect((await call("PATCH", "/settings/goals", o, { monthlyMinor: -1 })).status).toBe(400);
+    const layout = [{ id: "goal" }, { id: "kpis" }, { id: "week", hidden: true }];
+    expect((await call("PUT", "/settings/home-layout", o, layout)).body.homeLayout).toEqual([{ id: "goal", hidden: false }, { id: "kpis", hidden: false }, { id: "week", hidden: true }]);
+    expect((await call("PUT", "/settings/home-layout", o, [{ id: "kpis" }, { id: "kpis" }])).status).toBe(400);
+    expect((await call("PUT", "/settings/home-layout", o, [{ id: "nope" }])).status).toBe(400);
+    const s = (await call("GET", "/settings", o)).body.settings;
+    expect(s.goals.monthlyMinor).toBe(5_000_000);
+    expect(s.homeLayout[0].id).toBe("goal");
+  });
+});

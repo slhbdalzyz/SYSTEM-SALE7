@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { METHOD_LABELS, formatMoney, formatQty, sortSizes, type ReportFav } from "@pos/shared";
 import type { Call } from "./Admin";
-import { BarChart, Donut, RankBars, TimeChart, downloadCsv } from "./charts";
+import { BarChart, ChartSkeleton, Donut, Heatmap, RankBars, StackedBars, TimeChart, Waterfall, downloadCsv, type WaterStep } from "./charts";
+import { DrillDialog, METHOD_NAME, pickableMethod, type Drill } from "./drill";
 import { Report as DailyReport } from "./Report";
 import { INVOICE_METHOD } from "./Purchasing";
 import { COMPARE_LABELS, Delta, Kpi, PRESETS, Panel, compareRange, dinars, dm, dmy, money, pct, type Compare } from "./reportKit";
@@ -16,11 +17,16 @@ interface Period {
   byWeekday: { dow: number; sales_count: number; total_minor: number }[];
   byCategory: { id: string | null; name: string; icon: string | null; total_minor: number; profit_minor: number; products: number }[];
   topProducts: { product_id: string; name: string; weighted: boolean; qty_milli: number; total_minor: number; profit_minor: number }[];
-  byCashier: { name: string; sales_count: number; total_minor: number; returns_count: number }[];
+  byCashier: { user_id: string; name: string; sales_count: number; total_minor: number; returns_count: number }[];
   expenses: { category: string; amount_minor: number }[];
   purchases: { bySupplier: { id: string | null; name: string; invoices: number; total_minor: number; paid_minor: number }[]; byMethod: { method: keyof typeof INVOICE_METHOD; invoices: number; total_minor: number }[] };
   credit: { givenMinor: number; collectedMinor: number };
+  heat: { dow: number; hour: number; sales_count: number; total_minor: number }[];
+  byDay: { method: DayPart[]; category: DayPart[]; store: (DayPart & { name: string })[] };
 }
+interface DayPart { day: string; key: string; value: number }
+/** What a report hands a tap on its chart. */
+type OnDrill = (d: Drill) => void;
 interface Inventory {
   items: number; outOfStock: number; costValueMinor: number; retailValueMinor: number;
   byCategory: { name: string; icon: string | null; items: number; inStock: number; costValueMinor: number; retailValueMinor: number }[];
@@ -77,6 +83,7 @@ export function Reports({ call, storeId, stores, initial, fav, shopName = "" }: 
   const [error, setError] = useState<string | null>(null);
   const [favs, setFavs] = useState<ReportFav[]>([]);
   const [saving, setSaving] = useState<string | null>(null);
+  const [drill, setDrill] = useState<Drill | null>(null);
   const sid = scope === "store" && !NO_SCOPE.includes(kind) ? storeId : undefined;
   const prevRange = CAN_COMPARE.includes(kind) ? compareRange(from, to, cmp) : null;
 
@@ -109,7 +116,7 @@ export function Reports({ call, storeId, stores, initial, fav, shopName = "" }: 
     setScope(f.scope);
     setCmp(f.compare);
   }
-  const ctx = { call, storeId: sid, from, to, prev: prevRange, shopName, storeName: sid ? stores.find((x) => x.id === sid)?.name ?? "" : stores.length > 1 ? "كل الفروع" : "" };
+  const ctx = { call, storeId: sid, from, to, prev: prevRange, shopName, stores, storeName: sid ? stores.find((x) => x.id === sid)?.name ?? "" : stores.length > 1 ? "كل الفروع" : "" };
   const p = prevRange ? prev ?? undefined : undefined;
   const showPeriod = NEEDS_PERIOD.includes(kind) || OWN_PERIOD.includes(kind);
 
@@ -172,12 +179,12 @@ export function Reports({ call, storeId, stores, initial, fav, shopName = "" }: 
           </div>
         )}
         {error && <div className="error">{error}</div>}
-        {NEEDS_PERIOD.includes(kind) && !data && !error && <div className="muted">جاري التحميل…</div>}
-        {data && kind === "overview" && <Overview d={data} p={p} />}
-        {data && kind === "categories" && <Categories d={data} p={p} />}
+        {NEEDS_PERIOD.includes(kind) && !data && !error && <ChartSkeleton kpis={kind === "overview" ? 6 : 0} />}
+        {data && kind === "overview" && <Overview d={data} p={p} sid={sid} drill={setDrill} stores={stores} />}
+        {data && kind === "categories" && <Categories d={data} p={p} sid={sid} drill={setDrill} />}
         {data && kind === "products" && <Products d={data} p={p} />}
-        {data && kind === "times" && <Times d={data} p={p} />}
-        {data && kind === "cashiers" && <Cashiers d={data} p={p} />}
+        {data && kind === "times" && <Times d={data} p={p} sid={sid} drill={setDrill} />}
+        {data && kind === "cashiers" && <Cashiers d={data} p={p} sid={sid} drill={setDrill} />}
         {data && kind === "pnl" && <Pnl d={data} p={p} />}
         {data && kind === "purchases" && <Purchases d={data} p={p} />}
         {kind === "full" && <FullReport {...ctx} />}
@@ -195,6 +202,7 @@ export function Reports({ call, storeId, stores, initial, fav, shopName = "" }: 
         {kind === "inventory" && <InventoryReport call={call} storeId={sid} />}
         {kind === "expiry" && <ExpiryReport call={call} storeId={storeId} />}
         {kind === "daily" && <DailyReport call={call} storeId={storeId} />}
+        {drill && <DrillDialog d={drill} call={call} onClose={() => setDrill(null)} />}
       </section>
     </div>
   );
@@ -228,29 +236,41 @@ function Favourites({ favs, save, open, call }: { favs: ReportFav[]; save: (f: R
   );
 }
 
-function Overview({ d, p }: { d: Period; p?: Period }) {
+const dayInvoices = (day: string, sid?: string, params?: Record<string, string | number | undefined>, what = ""): Drill =>
+  ({ kind: "invoices", title: `فواتير ${dmy(day)}${what ? ` · ${what}` : ""}`, from: day, to: day, storeId: sid, params });
+
+function Overview({ d, p, sid, drill, stores }: { d: Period; p?: Period; sid?: string; drill: OnDrill; stores: { id: string; name: string }[] }) {
   const s = d.summary;
   const w = p?.summary;
-  const series = d.series.map((x, i) => ({ label: dm(x.day), values: p ? [x.totalMinor, x.profitMinor, p.series[i]?.totalMinor ?? 0] : [x.totalMinor, x.profitMinor] }));
+  const series = d.series.map((x) => ({ label: dm(x.day), title: dmy(x.day), values: [x.totalMinor, x.profitMinor] }));
+  const long = d.series.length > 1;
+  const spark = (f: (x: Period["series"][number]) => number) => (long ? d.series.map(f) : undefined);
+  const range = (title: string, params: Record<string, string | undefined>): Drill => ({ kind: "invoices", title, from: d.from, to: d.to, storeId: sid, params });
   return (
     <>
       <div className="kpis">
-        <Kpi label="صافي المبيعات" value={money(s.totalMinor)} note={`${s.salesCount} فاتورة${w ? ` (كانت ${w.salesCount})` : ""}`} now={s.totalMinor} was={w?.totalMinor} />
-        <Kpi label="إجمالي الربح" value={money(s.grossProfitMinor)} note={`هامش ${pct(s.grossProfitMinor, s.totalMinor)}`} tone="ok" now={s.grossProfitMinor} was={w?.grossProfitMinor} />
-        <Kpi label="متوسط الفاتورة" value={money(s.avgMinor)} now={s.avgMinor} was={w?.avgMinor} />
+        <Kpi label="صافي المبيعات" value={money(s.totalMinor)} note={`${s.salesCount} فاتورة${w ? ` (كانت ${w.salesCount})` : ""}`} now={s.totalMinor} was={w?.totalMinor} spark={spark((x) => x.totalMinor)} />
+        <Kpi label="إجمالي الربح" value={money(s.grossProfitMinor)} note={`هامش ${pct(s.grossProfitMinor, s.totalMinor)}`} tone="ok" now={s.grossProfitMinor} was={w?.grossProfitMinor} spark={spark((x) => x.profitMinor)} sparkColor="var(--c2)" />
+        <Kpi label="متوسط الفاتورة" value={money(s.avgMinor)} now={s.avgMinor} was={w?.avgMinor} spark={spark((x) => (x.salesCount ? Math.round(x.totalMinor / x.salesCount) : 0))} sparkColor="var(--c3)" />
         <Kpi label="المرتجعات" value={money(s.returnsMinor)} note={`${s.returnsCount} مرتجع`} tone={s.returnsMinor ? "bad" : undefined} now={s.returnsMinor} was={w?.returnsMinor} lowerIsBetter />
-        <Kpi label="الخصومات والعروض" value={money(s.discountMinor + s.promoMinor)} now={s.discountMinor + s.promoMinor} was={w ? w.discountMinor + w.promoMinor : undefined} lowerIsBetter />
+        <Kpi label="الخصومات والعروض" value={money(s.discountMinor)} note={s.promoMinor ? `منها عروض ${money(s.promoMinor)}` : undefined} now={s.discountMinor} was={w?.discountMinor} lowerIsBetter />
         <Kpi label="صافي الربح بعد المصروفات" value={money(s.netProfitMinor)} tone={s.netProfitMinor < 0 ? "bad" : "ok"} now={s.netProfitMinor} was={w?.netProfitMinor} />
       </div>
       <Panel title="المبيعات والربح يوم بيوم" onCsv={() => downloadCsv(`مبيعات-${d.from}-${d.to}`, ["اليوم", "المبيعات", "الربح", "عدد الفواتير"], d.series.map((x) => [x.day, dinars(x.totalMinor), dinars(x.profitMinor), x.salesCount]))}>
-        <TimeChart data={series} names={p ? ["المبيعات", "الربح", "مبيعات فترة المقارنة"] : ["المبيعات", "الربح"]} fmt={money} />
+        <TimeChart data={series} names={["المبيعات", "الربح"]} fmt={money} name="المبيعات والربح يوم بيوم"
+          compare={p ? { name: "مبيعات فترة المقارنة", values: d.series.map((_, i) => p.series[i]?.totalMinor ?? null), labels: d.series.map((_, i) => (p.series[i] ? dmy(p.series[i].day) : "")) } : undefined}
+          onPick={(i) => drill(dayInvoices(d.series[i].day, sid))} />
       </Panel>
+      <SplitByDay d={d} sid={sid} drill={drill} stores={stores} />
       <div className="grid-2">
         <Panel title="طرق الدفع">
-          <Donut items={Object.entries(d.byMethod).map(([k, v]) => ({ label: PAY[k] ?? k, value: v }))} fmt={money} />
+          <Donut name="طرق الدفع" items={Object.entries(d.byMethod).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: PAY[k] ?? k, value: v, key: k }))} fmt={money}
+            onPick={(k) => pickableMethod(k) && drill(range(`فواتير ${PAY[k] ?? k}`, { method: k }))} />
         </Panel>
         <Panel title="الأقسام الأكثر مبيعاً">
-          <RankBars rows={d.byCategory.slice(0, 6).map((c) => ({ key: c.id ?? "none", label: `${c.icon ?? ""} ${c.name}`, value: c.total_minor }))} fmt={money} />
+          <RankBars name="الأقسام الأكثر مبيعاً" rows={d.byCategory.slice(0, 6).map((c) => ({ key: c.id ?? "none", label: `${c.icon ?? ""} ${c.name}`, text: c.name, value: c.total_minor }))} fmt={money}
+            compare={p ? new Map(p.byCategory.map((c) => [c.id ?? "none", c.total_minor])) : undefined}
+            onPick={(k) => drill({ kind: "items", title: `أصناف ${d.byCategory.find((c) => (c.id ?? "none") === k)?.name ?? ""}`, from: d.from, to: d.to, storeId: sid, categoryId: k })} />
         </Panel>
       </div>
       <div className="grid-2">
@@ -261,12 +281,52 @@ function Overview({ d, p }: { d: Period; p?: Period }) {
   );
 }
 
-function Categories({ d, p }: { d: Period; p?: Period }) {
+/**
+ * Each day's sales split into its parts: ways of paying, departments, or branches. Six parts at
+ * most in their own colour; the rest is «أخرى».
+ */
+function SplitByDay({ d, sid, drill, stores }: { d: Period; sid?: string; drill: OnDrill; stores: { id: string; name: string }[] }) {
+  const branches = !sid && stores.length > 1;
+  const [by, setBy] = useState<"method" | "category" | "store">("method");
+  const parts = d.byDay[by];
+  if (d.series.length < 2 || !parts?.length) return null;
+  const name = (k: string) => by === "method" ? PAY[k] ?? METHOD_NAME(k) : by === "category" ? (d.byCategory.find((c) => (c.id ?? "none") === k)?.name ?? "بدون قسم") : (d.byDay.store.find((x) => x.key === k)?.name ?? "");
+  const totals = new Map<string, number>();
+  for (const x of parts) totals.set(x.key, (totals.get(x.key) ?? 0) + x.value);
+  const keys = [...totals].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  const top = keys.slice(0, keys.length > 6 ? 5 : 6);
+  const idx = new Map(d.series.map((x, i) => [x.day, i]));
+  const series = top.map((k) => ({ key: k, name: name(k), values: d.series.map(() => 0) }));
+  const other = { key: "__other", name: "أخرى", values: d.series.map(() => 0) };
+  for (const x of parts) {
+    const i = idx.get(x.day);
+    if (i === undefined) continue;
+    const s = series.find((y) => y.key === x.key) ?? other;
+    s.values[i] += x.value;
+  }
+  if (keys.length > top.length) series.push(other);
+  return (
+    <Panel title="المبيعات يوم بيوم مقسمة" extra={(
+      <div className="seg">
+        <button className={by === "method" ? "active" : ""} onClick={() => setBy("method")}>طريقة الدفع</button>
+        <button className={by === "category" ? "active" : ""} onClick={() => setBy("category")}>القسم</button>
+        {branches && <button className={by === "store" ? "active" : ""} onClick={() => setBy("store")}>الفرع</button>}
+      </div>
+    )}>
+      <StackedBars name={`المبيعات حسب ${by === "method" ? "طريقة الدفع" : by === "category" ? "القسم" : "الفرع"}`} labels={d.series.map((x) => dm(x.day))} titles={d.series.map((x) => dmy(x.day))} series={series} fmt={money}
+        onPick={(i) => drill(dayInvoices(d.series[i].day, sid))} />
+    </Panel>
+  );
+}
+
+function Categories({ d, p, sid, drill }: { d: Period; p?: Period; sid?: string; drill: OnDrill }) {
   const total = d.byCategory.reduce((a, c) => a + c.total_minor, 0);
   return (
     <>
       <Panel title="المبيعات حسب القسم">
-        <RankBars rows={d.byCategory.map((c) => ({ key: c.id ?? "none", label: `${c.icon ?? ""} ${c.name}`, value: c.total_minor, note: <>ربح {money(c.profit_minor)} · {pct(c.total_minor, total)} من المبيعات {p && <Delta now={c.total_minor} then={p.byCategory.find((x) => x.id === c.id)?.total_minor ?? 0} />}</> }))} fmt={money} />
+        <RankBars name="المبيعات حسب القسم" rows={d.byCategory.map((c) => ({ key: c.id ?? "none", label: `${c.icon ?? ""} ${c.name}`, text: c.name, value: c.total_minor, note: <>ربح {money(c.profit_minor)} · {pct(c.total_minor, total)} من المبيعات {p && <Delta now={c.total_minor} then={p.byCategory.find((x) => x.id === c.id)?.total_minor ?? 0} />}</> }))} fmt={money}
+          compare={p ? new Map(p.byCategory.map((c) => [c.id ?? "none", c.total_minor])) : undefined}
+          onPick={(k) => drill({ kind: "items", title: `أصناف ${d.byCategory.find((c) => (c.id ?? "none") === k)?.name ?? ""}`, from: d.from, to: d.to, storeId: sid, categoryId: k })} />
       </Panel>
       <Panel title="الجدول" onCsv={() => downloadCsv(`أقسام-${d.from}-${d.to}`, ["القسم", "المبيعات", "الربح", "الهامش", "عدد الأصناف المباعة"], d.byCategory.map((c) => [c.name, dinars(c.total_minor), dinars(c.profit_minor), pct(c.profit_minor, c.total_minor), c.products]))}>
         <table>
@@ -291,7 +351,8 @@ function Products({ d, p }: { d: Period; p?: Period }) {
         <button className={by === "profit_minor" ? "active" : ""} onClick={() => setBy("profit_minor")}>حسب الربح</button>
       </div>
       <Panel title="أعلى الأصناف">
-        <RankBars rows={rows.slice(0, 10).map((p) => ({ key: p.product_id, label: p.name, value: p[by], note: `${formatQty(p.qty_milli, p.weighted)} ${p.weighted ? "كغ" : "قطعة"}` }))} fmt={money} />
+        <RankBars name="أعلى الأصناف" rows={rows.slice(0, 10).map((p) => ({ key: p.product_id, label: p.name, value: p[by], note: `${formatQty(p.qty_milli, p.weighted)} ${p.weighted ? "كغ" : "قطعة"}` }))} fmt={money}
+          compare={p ? new Map(p.topProducts.map((x) => [x.product_id, x[by]])) : undefined} />
       </Panel>
       <Panel title="الجدول" onCsv={() => downloadCsv(`أصناف-${d.from}-${d.to}`, ["الصنف", "الكمية", "المبيعات", "الربح", "الهامش"], rows.map((p) => [p.name, p.qty_milli / 1000, dinars(p.total_minor), dinars(p.profit_minor), pct(p.profit_minor, p.total_minor)]))}>
         <table>
@@ -305,8 +366,12 @@ function Products({ d, p }: { d: Period; p?: Period }) {
   );
 }
 
-function Times({ d, p }: { d: Period; p?: Period }) {
+function Times({ d, p, sid, drill }: { d: Period; p?: Period; sid?: string; drill: OnDrill }) {
+  const [by, setBy] = useState<"total" | "count">("total");
   const hours = Array.from({ length: 24 }, (_, h) => d.byHour.find((x) => x.hour === h)).map((x, h) => ({ label: String(h), value: x?.total_minor ?? 0, sub: `${x?.sales_count ?? 0} فاتورة` }));
+  const wasHours = p ? Array.from({ length: 24 }, (_, h) => p.byHour.find((x) => x.hour === h)?.total_minor ?? 0) : null;
+  const range = (title: string, params: Record<string, number>): Drill => ({ kind: "invoices", title, from: d.from, to: d.to, storeId: sid, params });
+  const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
   const first = hours.findIndex((h) => h.value > 0);
   const last = 23 - [...hours].reverse().findIndex((h) => h.value > 0);
   const best = [...d.byHour].sort((a, b) => b.total_minor - a.total_minor)[0];
@@ -318,21 +383,35 @@ function Times({ d, p }: { d: Period; p?: Period }) {
         <Kpi label="أقوى يوم في الأسبوع" value={bestDay ? DAYS[bestDay.dow] : "—"} note={bestDay && money(bestDay.total_minor)} />
         {p && <Kpi label="المبيعات" value={money(d.summary.totalMinor)} now={d.summary.totalMinor} was={p.summary.totalMinor} />}
       </div>
+      <Panel title="خريطة الزحمة: الساعة واليوم" extra={(
+        <div className="seg">
+          <button className={by === "total" ? "active" : ""} onClick={() => setBy("total")}>بالمبلغ</button>
+          <button className={by === "count" ? "active" : ""} onClick={() => setBy("count")}>بعدد الفواتير</button>
+        </div>
+      )}>
+        <Heatmap cells={d.heat} fmt={money} by={by} onPick={(dow, hour) => drill(range(`فواتير أيام ${DAYS[dow]} الساعة ${hh(hour)}`, { dow, hour }))} />
+      </Panel>
       <Panel title="المبيعات حسب الساعة">
-        <BarChart name="المبيعات" data={first < 0 ? hours : hours.slice(first, last + 1)} fmt={money} />
+        <BarChart name="المبيعات" data={first < 0 ? hours : hours.slice(first, last + 1)} fmt={money}
+          compare={wasHours ? { name: "فترة المقارنة", values: first < 0 ? wasHours : wasHours.slice(first, last + 1) } : undefined}
+          onPick={(i) => { const h = (first < 0 ? 0 : first) + i; drill(range(`فواتير الساعة ${hh(h)}`, { hour: h })); }} />
       </Panel>
       <Panel title="المبيعات حسب يوم الأسبوع">
-        <BarChart name="المبيعات" data={DAYS.map((n, i) => { const x = d.byWeekday.find((w) => w.dow === i); return { label: n, value: x?.total_minor ?? 0, sub: `${x?.sales_count ?? 0} فاتورة` }; })} fmt={money} />
+        <BarChart name="المبيعات" data={DAYS.map((n, i) => { const x = d.byWeekday.find((w) => w.dow === i); return { label: n, value: x?.total_minor ?? 0, sub: `${x?.sales_count ?? 0} فاتورة` }; })} fmt={money}
+          compare={p ? { name: "فترة المقارنة", values: DAYS.map((_, i) => p.byWeekday.find((w) => w.dow === i)?.total_minor ?? 0) } : undefined}
+          onPick={(i) => drill(range(`فواتير أيام ${DAYS[i]}`, { dow: i }))} />
       </Panel>
     </>
   );
 }
 
-function Cashiers({ d, p }: { d: Period; p?: Period }) {
+function Cashiers({ d, p, sid, drill }: { d: Period; p?: Period; sid?: string; drill: OnDrill }) {
   return (
     <>
       <Panel title="مبيعات كل موظف">
-        <RankBars rows={d.byCashier.map((c) => ({ key: c.name, label: c.name, value: c.total_minor, note: `${c.sales_count} فاتورة · متوسط ${money(c.sales_count ? Math.round(c.total_minor / c.sales_count) : 0)} · ${c.returns_count} مرتجع` }))} fmt={money} />
+        <RankBars name="مبيعات كل موظف" rows={d.byCashier.map((c) => ({ key: c.user_id, label: c.name, value: c.total_minor, note: `${c.sales_count} فاتورة · متوسط ${money(c.sales_count ? Math.round(c.total_minor / c.sales_count) : 0)} · ${c.returns_count} مرتجع` }))} fmt={money}
+          compare={p ? new Map(p.byCashier.map((c) => [c.user_id, c.total_minor])) : undefined}
+          onPick={(k) => drill({ kind: "invoices", title: `فواتير ${d.byCashier.find((c) => c.user_id === k)?.name ?? ""}`, from: d.from, to: d.to, storeId: sid, params: { userId: k } })} />
       </Panel>
       <Panel title="الجدول" onCsv={() => downloadCsv(`كاشيرات-${d.from}-${d.to}`, ["الموظف", "الفواتير", "المبيعات", "المرتجعات"], d.byCashier.map((c) => [c.name, c.sales_count, dinars(c.total_minor), c.returns_count]))}>
         <table>
@@ -352,7 +431,25 @@ function Pnl({ d, p }: { d: Period; p?: Period }) {
   const line = (label: string, v: number, strong?: boolean, sign = "", was?: number, low?: boolean) => (
     <tr className={strong ? "pnl-total" : ""}><td>{label}</td><td className="num">{sign}{money(v)}</td><td className="num muted">{pct(Math.abs(v), s.totalMinor)}</td>{p && <td className="num muted">{was !== undefined && <>{money(was)} <Delta now={v} then={was} lowerIsBetter={low} /></>}</td>}</tr>
   );
+  const exp = [...d.expenses].sort((a, b) => b.amount_minor - a.amount_minor);
+  const shownExp = exp.length > 5 ? exp.slice(0, 4) : exp;
+  const steps: WaterStep[] = [
+    // The invoice's discount already holds the offers' part (promo), so it is counted once.
+    { label: "البيع قبل الخصم والمرتجع", value: s.totalMinor + s.returnsMinor + s.discountMinor, kind: "start" },
+    ...(s.returnsMinor ? [{ label: "المرتجعات", value: s.returnsMinor, kind: "minus" as const }] : []),
+    ...(s.discountMinor ? [{ label: "الخصومات والعروض", value: s.discountMinor, kind: "minus" as const }] : []),
+    { label: "صافي المبيعات", value: s.totalMinor, kind: "total" },
+    { label: "تكلفة البضاعة", value: s.totalMinor - s.grossProfitMinor, kind: "minus" },
+    { label: "إجمالي الربح", value: s.grossProfitMinor, kind: "total" },
+    ...shownExp.map((e) => ({ label: e.category, value: e.amount_minor, kind: "minus" as const })),
+    ...(exp.length > shownExp.length ? [{ label: "مصروفات أخرى", value: exp.slice(shownExp.length).reduce((a, e) => a + e.amount_minor, 0), kind: "minus" as const }] : []),
+    { label: "صافي الربح", value: s.netProfitMinor, kind: "total" },
+  ];
   return (
+    <>
+    <Panel title="من المبيعات لصافي الربح">
+      <Waterfall steps={steps} fmt={money} />
+    </Panel>
     <div className="grid-2">
       <Panel title="قائمة الدخل" onCsv={() => downloadCsv(`أرباح-${d.from}-${d.to}`, ["البند", "المبلغ"], [["صافي المبيعات", dinars(s.totalMinor)], ["تكلفة البضاعة المباعة", dinars(s.totalMinor - s.grossProfitMinor)], ["إجمالي الربح", dinars(s.grossProfitMinor)], ...d.expenses.map((e) => [`مصروف: ${e.category}`, dinars(e.amount_minor)]), ["صافي الربح", dinars(s.netProfitMinor)]])}>
         <table>
@@ -367,9 +464,10 @@ function Pnl({ d, p }: { d: Period; p?: Period }) {
         </table>
       </Panel>
       <Panel title="المصروفات حسب البند">
-        <Donut items={d.expenses.slice(0, 5).map((e) => ({ label: e.category, value: e.amount_minor })).concat(d.expenses.length > 5 ? [{ label: "أخرى", value: d.expenses.slice(5).reduce((a, e) => a + e.amount_minor, 0) }] : [])} fmt={money} />
+        <Donut name="المصروفات حسب البند" items={d.expenses.map((e) => ({ label: e.category, value: e.amount_minor }))} fmt={money} />
       </Panel>
     </div>
+    </>
   );
 }
 
@@ -407,7 +505,7 @@ function Purchases({ d, p }: { d: Period; p?: Period }) {
 function InventoryReport({ call, storeId }: { call: Call; storeId?: string }) {
   const [d, setD] = useState<Inventory | null>(null);
   useEffect(() => void call<Inventory>(`/reports/inventory${storeId ? `?storeId=${storeId}` : ""}`).then(setD), [call, storeId]);
-  if (!d) return <div className="muted">جاري التحميل…</div>;
+  if (!d) return <ChartSkeleton />;
   return (
     <>
       <div className="kpis">

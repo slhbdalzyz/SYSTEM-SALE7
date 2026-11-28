@@ -76,7 +76,7 @@ export async function reportRoutes(app: FastifyInstance) {
     const args4 = args.slice(0, 4); // for the queries on plain dates, which have no time zone
     const inPeriod = (a: string, col = "created_at") => `${a}.tenant_id = $1 AND ($2::uuid IS NULL OR ${a}.store_id = $2) AND (${a}.${col} AT TIME ZONE $5)::date BETWEEN $3::date AND $4::date`;
     const S = inPeriod("s");
-    const [summary, days, methods, change, hours, weekdays, cats, top, cashiers, expenses, purchases, purchaseMethods, credit] = await Promise.all([
+    const [summary, days, methods, change, hours, weekdays, cats, top, cashiers, expenses, purchases, purchaseMethods, credit, heat, dayMethods, dayCats, dayStores] = await Promise.all([
       app.db.query(
         `SELECT count(*) FILTER (WHERE s.kind = 'sale')::int AS sales_count, count(*) FILTER (WHERE s.kind = 'return')::int AS returns_count,
            COALESCE(-sum(s.total_minor) FILTER (WHERE s.kind = 'return'), 0)::bigint AS returns_minor,
@@ -103,8 +103,8 @@ export async function reportRoutes(app: FastifyInstance) {
          FROM sale_lines l JOIN sales s ON s.id = l.sale_id LEFT JOIN products p ON p.id = l.product_id
          WHERE ${S} GROUP BY l.product_id ORDER BY 5 DESC LIMIT 20`, args),
       app.db.query(
-        `SELECT u.name, count(*) FILTER (WHERE s.kind = 'sale')::int AS sales_count, sum(s.total_minor)::bigint AS total_minor, count(*) FILTER (WHERE s.kind = 'return')::int AS returns_count
-         FROM sales s JOIN users u ON u.id = s.user_id WHERE ${S} GROUP BY u.name ORDER BY 3 DESC`, args),
+        `SELECT u.id AS user_id, u.name, count(*) FILTER (WHERE s.kind = 'sale')::int AS sales_count, sum(s.total_minor)::bigint AS total_minor, count(*) FILTER (WHERE s.kind = 'return')::int AS returns_count
+         FROM sales s JOIN users u ON u.id = s.user_id WHERE ${S} GROUP BY u.id, u.name ORDER BY 4 DESC`, args),
       app.db.query(
         `SELECT e.category, sum(e.amount_minor)::bigint AS amount_minor FROM expenses e
          WHERE e.tenant_id = $1 AND ($2::uuid IS NULL OR e.store_id = $2) AND e.spent_on BETWEEN $3::date AND $4::date GROUP BY 1 ORDER BY 2 DESC`, args4),
@@ -120,6 +120,23 @@ export async function reportRoutes(app: FastifyInstance) {
       app.db.query(
         `SELECT COALESCE((SELECT sum(p.amount_minor) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE ${S} AND p.method = 'credit'), 0)::bigint AS given_minor,
            COALESCE((SELECT sum(cp.amount_minor) FROM customer_payments cp WHERE ${inPeriod("cp")}), 0)::bigint AS collected_minor`, args),
+      // Hours against weekdays, for the busy-hours map.
+      app.db.query(
+        `SELECT extract(dow FROM s.created_at AT TIME ZONE $5)::int AS dow, extract(hour FROM s.created_at AT TIME ZONE $5)::int AS hour,
+           count(*)::int AS sales_count, sum(s.total_minor)::bigint AS total_minor
+         FROM sales s WHERE ${S} AND s.kind = 'sale' GROUP BY 1, 2`, args),
+      // Each day split by way of paying (cash less the change handed back), by department, by branch.
+      app.db.query(
+        `SELECT to_char(s.created_at AT TIME ZONE $5, 'YYYY-MM-DD') AS day, COALESCE(p.label, p.method) AS method,
+           sum(p.amount_minor - CASE WHEN p.method = 'cash' THEN s.change_minor ELSE 0 END)::bigint AS amount_minor
+         FROM payments p JOIN sales s ON s.id = p.sale_id WHERE ${S} GROUP BY 1, 2`, args),
+      app.db.query(
+        `SELECT to_char(s.created_at AT TIME ZONE $5, 'YYYY-MM-DD') AS day, p.category_id AS id, sum(l.total_minor)::bigint AS total_minor
+         FROM sale_lines l JOIN sales s ON s.id = l.sale_id LEFT JOIN products p ON p.id = l.product_id
+         WHERE ${S} GROUP BY 1, 2`, args),
+      app.db.query(
+        `SELECT to_char(s.created_at AT TIME ZONE $5, 'YYYY-MM-DD') AS day, st.id, st.name, sum(s.total_minor)::bigint AS total_minor
+         FROM sales s JOIN stores st ON st.id = s.store_id WHERE ${S} AND $2::uuid IS NULL GROUP BY 1, 2, 3`, args),
     ]);
 
     // Every day of the period, with zeros for days without sales.
@@ -156,6 +173,12 @@ export async function reportRoutes(app: FastifyInstance) {
       expenses: expenses.rows.map((r) => n(r, "amount_minor")),
       purchases: { bySupplier: purchases.rows.map((r) => n(r, "total_minor", "paid_minor")), byMethod: purchaseMethods.rows.map((r) => n(r, "total_minor")) },
       credit: { givenMinor: Number(credit.rows[0].given_minor), collectedMinor: Number(credit.rows[0].collected_minor) },
+      heat: heat.rows.map((r) => n(r, "total_minor")),
+      byDay: {
+        method: dayMethods.rows.map((r) => ({ day: r.day as string, key: r.method as string, value: Number(r.amount_minor) })),
+        category: dayCats.rows.map((r) => ({ day: r.day as string, key: (r.id as string | null) ?? "none", value: Number(r.total_minor) })),
+        store: dayStores.rows.map((r) => ({ day: r.day as string, key: r.id as string, name: r.name as string, value: Number(r.total_minor) })),
+      },
     };
   });
 

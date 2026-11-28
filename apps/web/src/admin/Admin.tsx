@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { THEME_LABEL, useAppTheme } from "../theme";
 import { api, ApiError, LOCAL } from "../api";
 import { session, supportMode } from "../session";
 import type { Screen } from "../App";
@@ -113,6 +114,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
     }
   };
 
+  const [theme, nextTheme] = useAppTheme();
   const logout = useCallback(() => {
     session.adminToken = null;
     go(session.deviceToken ? "pin" : "setup");
@@ -220,6 +222,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
           <button className="ghost burger" onClick={() => setMenu(true)} aria-label="القائمة">☰</button>
           <h1>{TABS[shown][0]} {TABS[shown][1]}</h1>
           <span className="spacer" />
+          <button className="ghost" onClick={nextTheme} title="لون الشاشة: اضغط للتبديل">{THEME_LABEL[theme]}</button>
           {can("reports") && <button onClick={() => { setPreferredView("owner"); go("owner"); }}>📱 عرض التلفون</button>}
           {session.deviceToken && !supportMode() && <button className="primary" onClick={() => go("pin")}>🛒 شاشة الكاشير</button>}
         </header>
