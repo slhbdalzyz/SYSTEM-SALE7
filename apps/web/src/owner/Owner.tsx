@@ -1,4 +1,5 @@
 import { OpenShifts } from "../admin/ShiftCard";
+import { THEME_LABEL, useAppTheme } from "../theme";
 import { useCallback, useEffect, useState } from "react";
 import { formatMoney, formatQty, shopModules } from "@pos/shared";
 import { api, ApiError } from "../api";
@@ -11,6 +12,7 @@ import { Alerts, ago } from "./Alerts";
 import { DeviceAccess, PendingDevices } from "../admin/DeviceAccess";
 import { AlertSettings, BackupCard, RestoreCard } from "./Settings";
 import { PhoneLoans } from "./PhoneLoans";
+import { GoalCard } from "../admin/goals";
 
 export interface Dashboard {
   date: string;
@@ -57,6 +59,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
   const [storeId, setStoreId] = useState<string | null>(() => store("pos.ownerStore"));
   const [unread, setUnread] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [theme, nextTheme] = useAppTheme();
 
   const logout = useCallback(() => {
     session.adminToken = null;
@@ -106,6 +109,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
             <span className="muted small"> · {open[0]?.name}</span>
           )}
         </div>
+        <button className="bell" onClick={nextTheme} aria-label={`لون الشاشة: ${THEME_LABEL[theme]}`} title={THEME_LABEL[theme]}>{THEME_LABEL[theme].split(" ")[0]}</button>
         <button className="bell" onClick={() => setTab("alerts")} aria-label="التنبيهات">
           🔔{unread > 0 && <span className="dot num">{unread > 99 ? "99+" : unread}</span>}
         </button>
@@ -114,6 +118,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
         {tab === "home" && me.user.role === "owner" && <PendingDevices call={call} />}
         {tab === "home" && (me.user.role === "owner" || me.user.permissions?.includes("money")) && shopModules(me.tenant.business_type, me.tenant.settings?.modules).loans && <PhoneLoans call={call} shopName={me.tenant.name} />}
         {tab === "home" && <Home call={call} storeId={current} onUnread={setUnread} />}
+        {tab === "home" && <GoalCard call={call} storeId={current} editable={false} />}
         {tab === "reports" && <Reports call={call} storeId={current ?? open[0].id} stores={open} />}
         {tab === "alerts" && <Alerts call={call} onRead={setUnread} />}
         {tab === "expenses" && <Expenses key={current ?? "all"} call={call} storeId={current} stores={open} />}

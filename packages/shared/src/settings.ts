@@ -62,6 +62,21 @@ export const reportFavSchema = z.object({
 export const reportFavsSchema = z.array(reportFavSchema).max(20);
 export type ReportFav = z.infer<typeof reportFavSchema>;
 
+/** Sales targets the charts measure against (in dirham); 0 = none set. */
+export const salesGoalsSchema = z.object({
+  monthlyMinor: z.number().int().min(0).max(1e13).default(0),
+  dailyMinor: z.number().int().min(0).max(1e12).default(0),
+  /** A target per branch for the month, by store id. */
+  byStore: z.record(z.string().uuid(), z.number().int().min(0).max(1e13)).default({}),
+});
+export type SalesGoals = z.infer<typeof salesGoalsSchema>;
+
+/** The pieces of the home page, in the order the owner put them. */
+export const HOME_WIDGETS = ["kpis", "goal", "pinned", "week", "attention", "month", "heat", "top", "lowStock", "shifts"] as const;
+export type HomeWidget = (typeof HOME_WIDGETS)[number];
+export const homeLayoutSchema = z.array(z.object({ id: z.enum(HOME_WIDGETS), hidden: z.boolean().default(false) })).max(HOME_WIDGETS.length);
+export type HomeLayout = z.infer<typeof homeLayoutSchema>;
+
 export const loanSettingsSchema = z.object({
   /** A cashier lends more than this (in dirham) only with a manager's PIN or the owner's yes from the phone; 0 = no limit. */
   cashierLimitMinor: z.number().int().min(0).max(1e12).default(0),
@@ -142,6 +157,10 @@ export const shopSettingsSchema = z.object({
   reportDigest: reportDigestSchema.default({}),
   /** Saved reports (⭐ in 📊 التقارير); pinned ones show on the home page. */
   reportFavs: reportFavsSchema.default([]),
+  /** Sales targets for the month and the day (📊 التقارير، الرئيسية). */
+  goals: salesGoalsSchema.default({}),
+  /** The home page's pieces, their order and the hidden ones; empty = the standard page. */
+  homeLayout: homeLayoutSchema.default([]),
   /** The cashier screen: its layout for the shop, a till or a cashier, its buttons and keys («🖥 واجهة الكاشير»). */
   tillLayout: tillLayoutSchema.default({}),
   /** Side-menu pages the owner put away once done with them. */

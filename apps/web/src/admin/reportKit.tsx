@@ -2,6 +2,7 @@
 // that show the change, panels, and printing a report on paper or as PDF.
 import type { ReactNode } from "react";
 import { formatMoney } from "@pos/shared";
+import { Sparkline } from "./charts";
 
 export const local = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(d);
 export const addDays = (s: string, n: number) => {
@@ -60,8 +61,10 @@ export function Delta({ now, then, lowerIsBetter }: { now: number; then: number 
   return <span className={`delta ${p === 0 ? "muted" : good ? "ok" : "bad"}`}>{p > 0 ? "▲" : p < 0 ? "▼" : "="} {Math.abs(p)}%</span>;
 }
 
-export function Kpi({ label, value, note, tone, now, was, lowerIsBetter, wasLabel }: {
+export function Kpi({ label, value, note, tone, now, was, lowerIsBetter, wasLabel, spark, sparkColor }: {
   label: string; value: string; note?: ReactNode; tone?: "ok" | "bad";
+  /** The last days, drawn as a small line in the tile. */
+  spark?: number[]; sparkColor?: string;
   /** With `was`, the tile shows the change against the comparison period. */
   now?: number; was?: number; lowerIsBetter?: boolean; wasLabel?: string;
 }) {
@@ -73,6 +76,7 @@ export function Kpi({ label, value, note, tone, now, was, lowerIsBetter, wasLabe
         <small className="muted"><Delta now={now} then={was} lowerIsBetter={lowerIsBetter} /> {wasLabel ?? "كانت"} <span className="num">{money(was)}</span></small>
       )}
       {note && <small className="muted">{note}</small>}
+      {spark && spark.length > 1 && <Sparkline values={spark} color={sparkColor} label={`${label}: الاتجاه`} />}
     </div>
   );
 }

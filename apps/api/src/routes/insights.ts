@@ -3,7 +3,7 @@
 // forecast with the items about to run out, and the summary the owner gets on the phone.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { formatMoney, readShopSettings, reportDigestSchema, reportFavsSchema } from "@pos/shared";
+import { formatMoney, homeLayoutSchema, readShopSettings, reportDigestSchema, reportFavsSchema, salesGoalsSchema } from "@pos/shared";
 import { HttpError, requireDevice, requirePerm } from "../auth";
 import { flushPushes, raiseAlert } from "../alerts";
 import type { Db, Tx } from "../db";
@@ -110,6 +110,44 @@ export async function insightRoutes(app: FastifyInstance) {
     s.reportFavs = b;
     await app.db.query(`UPDATE tenants SET settings = $2 WHERE id = $1`, [req.user.tid, JSON.stringify(s)]);
     return { reportFavs: s.reportFavs };
+  });
+
+  /** The month's and the day's sales targets the charts draw against. */
+  app.patch("/settings/goals", managers, async (req) => {
+    const b = salesGoalsSchema.parse(req.body);
+    const t = (await app.db.query(`SELECT settings FROM tenants WHERE id = $1`, [req.user.tid])).rows[0];
+    const s = readShopSettings(t?.settings);
+    s.goals = b;
+    await app.db.query(`UPDATE tenants SET settings = $2 WHERE id = $1`, [req.user.tid, JSON.stringify(s)]);
+    return { goals: s.goals };
+  });
+
+  /** The home page's pieces in the owner's order, and the ones put away. */
+  app.put("/settings/home-layout", managers, async (req) => {
+    const b = homeLayoutSchema.parse(req.body);
+    if (new Set(b.map((w) => w.id)).size !== b.length) throw new HttpError(400, "قطعة مكررة في اللوحة");
+    const t = (await app.db.query(`SELECT settings FROM tenants WHERE id = $1`, [req.user.tid])).rows[0];
+    const s = readShopSettings(t?.settings);
+    s.homeLayout = b;
+    await app.db.query(`UPDATE tenants SET settings = $2 WHERE id = $1`, [req.user.tid, JSON.stringify(s)]);
+    return { homeLayout: s.homeLayout };
+  });
+
+  /** One department's items in a stretch of days: what a tap on a department in a chart opens. */
+  app.get("/reports/category-items", managers, async (req) => {
+    const q = period.extend({ categoryId: z.string().uuid().or(z.literal("none")) }).parse(req.query);
+    checkPeriod(q.from, q.to);
+    await ownStore(req.user.tid, q.storeId);
+    const rows = (await app.db.query(
+      `SELECT l.product_id, max(l.name) AS name, bool_or(p.is_weighted) AS weighted, sum(l.qty_milli)::bigint AS qty_milli,
+              sum(l.total_minor)::bigint AS total_minor, sum(l.total_minor - l.cost_minor)::bigint AS profit_minor
+         FROM sale_lines l JOIN sales s ON s.id = l.sale_id LEFT JOIN products p ON p.id = l.product_id
+        WHERE s.tenant_id = $1 AND ($2::uuid IS NULL OR s.store_id = $2) AND (s.created_at AT TIME ZONE '${TZ}')::date BETWEEN $3::date AND $4::date
+          AND (CASE WHEN $5 = 'none' THEN p.category_id IS NULL ELSE p.category_id::text = $5 END)
+        GROUP BY l.product_id ORDER BY 5 DESC LIMIT 100`,
+      [req.user.tid, q.storeId ?? null, q.from, q.to, q.categoryId],
+    )).rows;
+    return rows.map((r) => ({ productId: r.product_id, name: r.name, weighted: !!r.weighted, qtyMilli: N(r.qty_milli), totalMinor: N(r.total_minor), profitMinor: N(r.profit_minor) }));
   });
 
   /** Headline numbers for a stretch of days (the home page's pinned reports use it). */

@@ -4,10 +4,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatMoney, formatQty, waLink, type ReportDigest, type ReportFav } from "@pos/shared";
 import type { Call } from "./Admin";
-import { BarChart, RankBars, TimeChart, downloadCsv } from "./charts";
+import { BarChart, ChartSkeleton, DaysBars, RankBars, SEQ, TimeChart, downloadCsv } from "./charts";
+import { GoalCard } from "./goals";
 import { Delta, Kpi, PRESETS, Panel, changePct, compareRange, dinars, dmy, escHtml, money, pct, printHtml } from "./reportKit";
 
-interface Ctx { call: Call; storeId?: string; from: string; to: string; prev: [string, string] | null; shopName: string; storeName: string }
+interface Ctx { call: Call; storeId?: string; from: string; to: string; prev: [string, string] | null; shopName: string; storeName: string; stores?: { id: string; name: string }[] }
 const qs = (o: Record<string, string | undefined>) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join("&");
 
 function useLoad<T>(path: string | null, call: Call): { d: T | null; error: string | null; reload: () => void } {
@@ -26,7 +27,7 @@ function useLoad<T>(path: string | null, call: Call): { d: T | null; error: stri
   }, [path, call, tick]);
   return { d, error, reload: () => setTick((t) => t + 1) };
 }
-const Loading = ({ error }: { error: string | null }) => (error ? <div className="error">{error}</div> : <div className="muted">جاري التحميل…</div>);
+const Loading = ({ error }: { error: string | null }) => (error ? <div className="error">{error}</div> : <ChartSkeleton kpis={3} />);
 
 // ───────────────────────────── 2. the full report ─────────────────────────────
 interface Totals { salesCount: number; totalMinor: number; profitMinor: number; expensesMinor: number; netMinor: number; avgMinor: number }
@@ -82,7 +83,7 @@ export function FullReport(c: Ctx) {
     ["المصروفات", s.expensesMinor, w?.expensesMinor, true],
     ["صافي الربح", s.netProfitMinor, w?.netProfitMinor],
     ["المرتجعات", s.returnsMinor, w?.returnsMinor, true],
-    ["الخصومات والعروض", s.discountMinor + s.promoMinor, w ? w.discountMinor + w.promoMinor : undefined, true],
+    ["الخصومات والعروض", s.discountMinor, w?.discountMinor, true],
     ["بيع آجل", d.now.credit.givenMinor, d.was?.credit.givenMinor, true],
     ["تحصيل ديون", d.now.credit.collectedMinor, d.was?.credit.collectedMinor],
   ];
@@ -258,6 +259,9 @@ export function DebtsReport(c: Ctx) {
         {d.collected && <Kpi label="بيع آجل في الفترة" value={money(d.collected.givenMinor)} now={d.collected.givenMinor} was={c.prev ? p?.collected?.givenMinor : undefined} lowerIsBetter />}
       </div>
       <Panel title="الديون حسب المدة">
+        <BarChart name="الديون" fmt={money} colors={[SEQ[1], SEQ[3], SEQ[4], SEQ[5]]}
+          data={d.totals.map((v, i) => ({ label: BUCKET_LABELS[i], value: v, sub: `${pct(v, d.totalMinor)} من الديون · ${d.rows.filter((r) => r.buckets[i] > 0).length} زبون` }))}
+          onPick={(i) => setBucket(bucket === i ? null : i)} />
         <div className="aging">
           {d.totals.map((v, i) => (
             <button key={i} className={`aging-cell b${i} ${bucket === i ? "active" : ""}`} onClick={() => setBucket(bucket === i ? null : i)}>
@@ -568,6 +572,7 @@ export function ForecastReport(c: Ctx) {
         <Kpi label="لو كملت بنفس المعدل" value={money(d.paceMinor)} />
         <Kpi label="نفس الشهر العام اللي فات" value={d.lastYear.totalMinor ? money(d.lastYear.totalMinor) : "—"} now={d.projectedMinor} was={d.lastYear.totalMinor || undefined} wasLabel="" />
       </div>
+      <GoalCard call={c.call} storeId={c.storeId} stores={c.stores} />
       <Panel title="الشهر: الفعلي والمتوقع">
         <BarChart name="المبيعات" fmt={money} data={[
           { label: "الشهر اللي فات", value: d.lastMonth.totalMinor },
@@ -578,6 +583,8 @@ export function ForecastReport(c: Ctx) {
       </Panel>
       <Panel title="أصناف حتخلص قريب" onCsv={() => downloadCsv("أصناف-حتخلص", ["الصنف", "الموجود", "يتباع في اليوم", "تخلص بعد (يوم)"], d.runningOut.map((r) => [r.name, r.stockMilli / 1000, r.perDayMilli / 1000, r.daysLeft]))}>
         <div className="muted" style={{ fontSize: ".9em" }}>على حسب البيع آخر 30 يوم. اطلبها من المورد قبل ما تخلص.</div>
+        <DaysBars rows={d.runningOut.map((r) => ({ key: r.id, label: r.name, days: r.daysLeft, note: `باقي ${formatQty(r.stockMilli, r.weighted)}` }))} />
+        <details><summary className="muted">الأرقام</summary>
         <table>
           <thead><tr><th>الصنف</th><th>الموجود</th><th>يتباع في اليوم</th><th>تخلص بعد</th></tr></thead>
           <tbody>
@@ -590,6 +597,7 @@ export function ForecastReport(c: Ctx) {
             ))}
           </tbody>
         </table>
+        </details>
       </Panel>
     </>
   );

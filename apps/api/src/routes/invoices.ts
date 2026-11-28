@@ -29,6 +29,10 @@ export async function invoiceRoutes(app: FastifyInstance) {
       maxMinor: z.coerce.number().int().min(0).optional(),
       limit: z.coerce.number().int().min(1).max(500).default(200),
       offset: z.coerce.number().int().min(0).default(0),
+      /** A chart's cell: the hour of the day and the weekday (0 = Sunday), Libya time. */
+      hour: z.coerce.number().int().min(0).max(23).optional(),
+      dow: z.coerce.number().int().min(0).max(6).optional(),
+      categoryId: z.string().uuid().or(z.literal("none")).optional(),
     }).parse(req.query);
     if (q.from > q.to) throw new HttpError(400, "تاريخ البداية بعد النهاية");
     // One box finds an invoice by its number (full, or just the count), the customer's name or
@@ -48,8 +52,13 @@ export async function invoiceRoutes(app: FastifyInstance) {
       AND ($7::text IS NULL OR s.kind = $7)
       AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM payments p WHERE p.sale_id = s.id AND p.method = $8))
       AND (${search})
-      AND ($12::bigint IS NULL OR abs(s.total_minor) >= $12) AND ($13::bigint IS NULL OR abs(s.total_minor) <= $13)`;
-    const args = [req.user.tid, q.from, q.to, q.storeId ?? null, q.shiftId ?? null, q.userId ?? null, q.kind ?? null, q.method ?? null, term, num, seq, q.minMinor ?? null, q.maxMinor ?? null];
+      AND ($12::bigint IS NULL OR abs(s.total_minor) >= $12) AND ($13::bigint IS NULL OR abs(s.total_minor) <= $13)
+      AND ($14::int IS NULL OR extract(hour FROM s.created_at AT TIME ZONE '${TZ}')::int = $14)
+      AND ($15::int IS NULL OR extract(dow FROM s.created_at AT TIME ZONE '${TZ}')::int = $15)
+      AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM sale_lines l LEFT JOIN products p ON p.id = l.product_id WHERE l.sale_id = s.id
+           AND (CASE WHEN $16 = 'none' THEN p.category_id IS NULL ELSE p.category_id::text = $16 END)))`;
+    const args = [req.user.tid, q.from, q.to, q.storeId ?? null, q.shiftId ?? null, q.userId ?? null, q.kind ?? null, q.method ?? null, term, num, seq, q.minMinor ?? null, q.maxMinor ?? null,
+      q.hour ?? null, q.dow ?? null, q.categoryId ?? null];
     const rows = (await app.db.query(
       `SELECT s.id, s.number, s.kind, s.created_at, s.total_minor, s.discount_minor, s.shift_id, s.original_sale_id,
               st.name AS store_name, d.name AS device_name, u.name AS cashier, c.name AS customer_name, e.name AS employee_name,
@@ -60,7 +69,7 @@ export async function invoiceRoutes(app: FastifyInstance) {
          FROM sales s JOIN stores st ON st.id = s.store_id JOIN devices d ON d.id = s.device_id JOIN users u ON u.id = s.user_id
          LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN users e ON e.id = s.employee_id LEFT JOIN shifts sh ON sh.id = s.shift_id
         WHERE ${where}
-        ORDER BY s.created_at DESC LIMIT $14 OFFSET $15`,
+        ORDER BY s.created_at DESC LIMIT $17 OFFSET $18`,
       [...args, q.limit, q.offset],
     )).rows;
     const sum = (await app.db.query(
