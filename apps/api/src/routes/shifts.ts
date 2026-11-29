@@ -21,9 +21,9 @@ export async function expectedCash(db: Q, shiftId: string) {
          COALESCE((SELECT sum(s.total_minor) FROM sales s WHERE s.shift_id = sh.id), 0) AS sales_total,
          COALESCE((SELECT sum(p.amount_minor) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.shift_id = sh.id
                      AND p.method NOT IN ('cash', 'transfer', 'cheque', 'credit', 'payroll', 'points')), 0)
-         + COALESCE((SELECT sum(cp.amount_minor) FROM customer_payments cp WHERE cp.shift_id = sh.id AND cp.method = 'card'), 0) AS card,
+         + COALESCE((SELECT sum(cp.amount_minor) FROM customer_payments cp WHERE cp.shift_id = sh.id AND cp.method NOT IN ('cash', 'transfer', 'cheque')), 0) AS card,
          COALESCE((SELECT sum(p.amount_minor) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.shift_id = sh.id AND p.method IN ('transfer', 'cheque')), 0)
-         + COALESCE((SELECT sum(cp.amount_minor) FROM customer_payments cp WHERE cp.shift_id = sh.id AND cp.method = 'transfer'), 0) AS transfer
+         + COALESCE((SELECT sum(cp.amount_minor) FROM customer_payments cp WHERE cp.shift_id = sh.id AND cp.method IN ('transfer', 'cheque')), 0) AS transfer
        FROM shifts sh WHERE sh.id = $1`,
     [shiftId],
   );

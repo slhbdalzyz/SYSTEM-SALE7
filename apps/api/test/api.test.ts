@@ -3640,3 +3640,66 @@ describe("charts: busy hours, days split by payment and department, tapping into
     expect(s.homeLayout[0].id).toBe("goal");
   });
 });
+
+describe("paying off a debt any way a sale can be paid", () => {
+  it("splits a payment across cash, a transfer to a picked bank and a shop's own way, at the till and from the office", async () => {
+    const reg = (await app.inject({ method: "POST", url: "/auth/register", remoteAddress: "10.0.0.147", payload: { businessName: "محل الديون", storeName: "الرئيسي", ownerName: "سالم", email: "debts@test.ly", password: "password123" } })).json();
+    const o = reg.token;
+    const sid = reg.storeId;
+    const d = await call("POST", "/devices", o, { storeId: sid, name: "كاشير" });
+    const u = await call("POST", "/users", o, { name: "هدى", role: "cashier", pin: "2468" });
+    const t = (await call("POST", "/auth/pin", undefined, { deviceToken: d.body.deviceToken, userId: u.body.id, pin: "2468" })).body.token;
+    const shift = randomUUID();
+    await call("POST", "/shifts/open", t, { id: shift, openingCashMinor: 0 });
+    const j = (await call("POST", "/money/banks", o, { bankName: "مصرف الجمهورية" })).body.id;
+    const w = (await call("POST", "/money/banks", o, { bankName: "مصرف الوحدة", name: "الحساب الجاري" })).body.id;
+    const c = (await call("POST", "/customers", o, { name: "عادل" })).body;
+    await app.db.query(`UPDATE customers SET opening_balance_minor = 100000 WHERE id = $1`, [c.id]);
+
+    const parts = [
+      { id: randomUUID(), method: "cash", amountMinor: 20000 },
+      { id: randomUUID(), method: "transfer", amountMinor: 30000, bankAccountId: w, reference: "TRX-551" },
+      { id: randomUUID(), method: "card", amountMinor: 5000, label: "بطاقة الأمان" },
+    ];
+    const body = { parts, shiftId: shift, note: "دفعة شهر 11" };
+    expect((await call("POST", `/customers/${c.id}/payments`, t, body)).status).toBe(200);
+    const again = await call("POST", `/customers/${c.id}/payments`, t, body);
+    expect(again.body.balanceMinor).toBe(100000 - 55000);
+    // A way the database never knew of before, and a bank of another shop ends up on the default.
+    expect((await call("POST", `/customers/${c.id}/payments`, t, { parts: [{ id: randomUUID(), method: "points", amountMinor: 1 }] })).status).toBe(400);
+    expect((await call("POST", `/customers/${c.id}/payments`, t, { parts: [] })).status).toBe(400);
+
+    // The shift counts the cash in the drawer, the card part with the card machine, the transfer apart.
+    const sh = (await call("GET", "/shifts/current", t)).body.shift;
+    expect([Number(sh.expected), Number(sh.card), Number(sh.transfer)]).toEqual([20000, 5000, 30000]);
+
+    // The owner records a cheque from the office: no till, no shift.
+    expect((await call("POST", `/customers/${c.id}/settle`, t, { parts: [{ id: randomUUID(), method: "cheque", amountMinor: 1000 }] })).status).toBe(403);
+    const off = await call("POST", `/customers/${c.id}/settle`, o, { parts: [{ id: randomUUID(), method: "cheque", amountMinor: 15000, bankAccountId: j, reference: "صك 8812" }, { id: randomUUID(), method: "sadad", amountMinor: 5000 }] });
+    expect(off.status).toBe(200);
+    expect(off.body.balanceMinor).toBe(100000 - 55000 - 20000);
+
+    const st = (await call("GET", `/customers/${c.id}/statement`, o)).body.entries;
+    const pays = st.filter((e: { type: string }) => e.type === "payment");
+    expect(pays.map((e: { ref: string; amount_minor: number }) => [e.ref, e.amount_minor])).toEqual([["cash", -20000], ["transfer", -30000], ["card", -5000], ["cheque", -15000], ["sadad", -5000]]);
+    const tr = pays.find((e: { ref: string }) => e.ref === "transfer");
+    expect([tr.bank, tr.reference, tr.note, tr.by_name]).toEqual(["مصرف الوحدة · الحساب الجاري", "TRX-551", "دفعة شهر 11", "هدى"]);
+    expect(pays.find((e: { ref: string }) => e.ref === "card").label).toBe("بطاقة الأمان");
+    expect(st.at(-1).balance_minor).toBe(25000);
+
+    // The treasury: the transfer in Wahda, the cheque in Jumhouria, the card and Sadad on the card account.
+    const s = (await call("GET", "/money/summary", o)).body;
+    const by = (id: string) => s.banks.find((b: { id: string }) => b.id === id);
+    expect(s.accounts.cash.balanceMinor).toBe(20000);
+    expect(s.accounts.card.balanceMinor).toBe(10000);
+    expect(by(w).balanceMinor).toBe(30000);
+    expect([by(j).balanceMinor, by(j).pendingCardMinor]).toEqual([15000, 10000]);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tripoli" });
+    const led = (await call("GET", `/money/ledger?account=transfer&bankId=${w}&from=${today}&to=${today}`, o)).body;
+    expect(led.rows[0].detail).toBe("TRX-551 · دفعة شهر 11");
+
+    // A till on an older version still sends the single form.
+    const old = await call("POST", `/customers/${c.id}/payments`, t, { id: randomUUID(), method: "cash", amountMinor: 1000, shiftId: shift });
+    expect(old.body.balanceMinor).toBe(24000);
+  });
+});

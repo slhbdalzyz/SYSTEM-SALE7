@@ -18,6 +18,7 @@ import { applyPrefs, loadPrefs, preloadSaleSound, saleSound, savePrefs, scanSoun
 import { MyPay } from "../admin/MyPay";
 import { Receipt, type ReceiptData } from "./Receipt";
 import { CustomerDialog } from "./CustomerDialog";
+import type { SettlePart } from "./SettleForm";
 import { ReturnDialog, type ReturnDone } from "./ReturnDialog";
 import { PrinterDialog } from "../hardware/PrinterDialog";
 import { openCustomerDisplay, openDrawer, printReceipt } from "../hardware/printer";
@@ -295,7 +296,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
 
   // The cash drawer opens only when money goes in or out of it.
   const cashMoved = (r: ReceiptData) =>
-    r.sale ? r.sale.payments.some((p) => p.method === "cash") : r.ret ? r.ret.method === "cash" : r.payment?.method === "cash";
+    r.sale ? r.sale.payments.some((p) => p.method === "cash") : r.ret ? r.ret.method === "cash" : !!r.payment?.cash;
 
   const print = useCallback(async (r: ReceiptData, withDrawer: boolean) => {
     try {
@@ -726,15 +727,24 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
     focusScan();
   }
 
-  async function customerPaid(c: CatalogCustomer, amountMinor: number, method: "cash" | "card") {
+  async function customerPaid(c: CatalogCustomer, parts: SettlePart[], bankNames: Record<string, string>, note: string) {
     if (!device) return;
     const at = new Date().toISOString();
+    const amountMinor = parts.reduce((a, p) => a + p.amountMinor, 0);
+    const cashMinor = parts.filter((p) => p.method === "cash").reduce((a, p) => a + p.amountMinor, 0);
     await db.sales.put({
       id: crypto.randomUUID(), number: "تسديد", shiftId: shift?.id ?? null, createdAt: at, totalMinor: 0,
-      cashInMinor: method === "cash" ? amountMinor : 0, changeMinor: 0, cashierName, input: null, kind: "payment",
+      cashInMinor: cashMinor, changeMinor: 0, cashierName, input: null, kind: "payment",
+      debtParts: parts.map((p) => ({ method: p.method, ...(p.label ? { label: p.label } : {}), amountMinor: p.amountMinor })),
     });
     const store = await getMeta<{ footer?: string }>("store");
-    setReceipt({ storeName: device.storeName, shop, footer: store?.footer, deviceName: device.name, cashierName, payment: { customerName: c.name, amountMinor, method, balanceMinor: c.balanceMinor, at } });
+    setReceipt({
+      storeName: device.storeName, shop, footer: store?.footer, deviceName: device.name, cashierName,
+      payment: {
+        customerName: c.name, amountMinor, balanceMinor: c.balanceMinor, at, cash: cashMinor > 0, ...(note ? { note } : {}),
+        parts: parts.map((p) => ({ method: p.method, label: p.label, amountMinor: p.amountMinor, bank: p.bankAccountId ? bankNames[p.bankAccountId] : undefined, reference: p.reference })),
+      },
+    });
     if (customer?.id === c.id) setCustomer(c);
     setDialog(null);
     flash(`تم تسديد ${formatMoney(amountMinor)}`);
@@ -1492,6 +1502,9 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
         <CustomerDialog
           current={customer}
           shiftId={shift?.id ?? null}
+          shopMethods={shop?.settings.payMethods}
+          hidden={shop?.settings.hiddenMethods}
+          banks={shop?.banks}
           onPick={(c) => { pickCustomer(c); setDialog(null); focusScan(); }}
           onPaid={customerPaid}
           onClose={() => { setDialog(null); focusScan(); }}

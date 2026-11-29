@@ -3,6 +3,7 @@
 import { METHOD_LABELS, ORDER_TYPE_LABELS, computeLine, computeTotals, formatMoney, formatQty, warrantyLabel, warrantyUntil } from "@pos/shared";
 import type { ReceiptData } from "../pos/Receipt";
 import { loanLines } from "../pos/shiftReport";
+import { partDetail, partName } from "../pos/settleText";
 
 export type Row =
   | { kind: "image"; src: string }
@@ -123,6 +124,7 @@ export function receiptRows(d: ReceiptData): Row[] {
       ...(z.promoMinor > 0 ? [{ kind: "pair", right: "العروض", left: m(z.promoMinor) } as Row] : []),
       ...(z.returns ? [{ kind: "pair", right: `المرتجعات (${z.returns})`, left: `−${m(z.returnsMinor)}` } as Row] : []),
       ...(z.debtPaidCashMinor ? [{ kind: "pair", right: "تسديد ديون (كاش)", left: m(z.debtPaidCashMinor) } as Row] : []),
+      ...Object.entries(z.debtPaidOther ?? {}).map(([k, v]): Row => ({ kind: "pair", right: `تسديد ديون (${k})`, left: m(v) })),
       ...(z.drawerMoves ?? []).map((v): Row => ({ kind: "pair", right: `${v.kind === "in" ? "إيداع" : "سحب"}: ${v.reason}`, left: `${v.kind === "in" ? "+" : "−"}${m(v.amountMinor)}` })),
       ...loanLines(z).map((t): Row => { const [right, left] = t.split(": "); return { kind: "pair", right, left }; }),
       { kind: "rule" },
@@ -159,7 +161,11 @@ export function receiptRows(d: ReceiptData): Row[] {
       ...head("إيصال تسديد", p.at),
       { kind: "pair", right: "العميل", left: p.customerName },
       { kind: "pair", right: "المبلغ", left: formatMoney(p.amountMinor), size: 26, bold: true },
-      { kind: "pair", right: "الطريقة", left: METHOD[p.method] },
+      ...(p.parts.length === 1
+        ? [{ kind: "pair", right: "الطريقة", left: partName(p.parts[0]) } as Row]
+        : p.parts.map((x) => ({ kind: "pair", right: partName(x), left: formatMoney(x.amountMinor) }) as Row)),
+      ...p.parts.filter((x) => x.bank || x.reference).map((x) => ({ kind: "pair", right: p.parts.length === 1 ? "إلى" : `${partName(x)} إلى`, left: partDetail(x) }) as Row),
+      ...(p.note ? [{ kind: "pair", right: "ملاحظة", left: p.note } as Row] : []),
       { kind: "pair", right: "الرصيد المتبقي", left: formatMoney(p.balanceMinor) },
       { kind: "rule" },
       ...tail,

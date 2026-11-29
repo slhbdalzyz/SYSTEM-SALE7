@@ -37,7 +37,14 @@ export interface ReceiptData {
   customerPhone?: string | null;
   employeeName?: string | null;
   ret?: ReturnDone;
-  payment?: { customerName: string; amountMinor: number; method: "cash" | "card"; balanceMinor: number; at: string };
+  /** A payment on a customer's balance: each way it was paid, and what is left. */
+  payment?: {
+    customerName: string; amountMinor: number; balanceMinor: number; at: string;
+    /** Some of it was cash: the drawer opens. */
+    cash: boolean;
+    parts: { method: string; label?: string; amountMinor: number; bank?: string; reference?: string }[];
+    note?: string;
+  };
   /** Loyalty points on this sale, worked out on the till. */
   points?: { earned: number; spent: number; balance: number };
   /** The shift-close (Z) report. */

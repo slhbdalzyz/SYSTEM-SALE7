@@ -12,6 +12,7 @@ import { Alerts, ago } from "./Alerts";
 import { DeviceAccess, PendingDevices } from "../admin/DeviceAccess";
 import { AlertSettings, BackupCard, RestoreCard } from "./Settings";
 import { PhoneLoans } from "./PhoneLoans";
+import { PhoneSettle } from "./PhoneSettle";
 import { GoalCard } from "../admin/goals";
 
 export interface Dashboard {
@@ -118,6 +119,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
         {tab === "home" && me.user.role === "owner" && <PendingDevices call={call} />}
         {tab === "home" && (me.user.role === "owner" || me.user.permissions?.includes("money")) && shopModules(me.tenant.business_type, me.tenant.settings?.modules).loans && <PhoneLoans call={call} shopName={me.tenant.name} />}
         {tab === "home" && <Home call={call} storeId={current} onUnread={setUnread} />}
+        {tab === "home" && (me.user.role === "owner" || me.user.permissions?.includes("customers")) && <PhoneSettle call={call} shopName={me.tenant.name} storeId={current} />}
         {tab === "home" && <GoalCard call={call} storeId={current} editable={false} />}
         {tab === "reports" && <Reports call={call} storeId={current ?? open[0].id} stores={open} />}
         {tab === "alerts" && <Alerts call={call} onRead={setUnread} />}

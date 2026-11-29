@@ -113,9 +113,17 @@ describe("receipt rows for the thermal printer", async () => {
     const r = text(receiptRows({ ...base, ret: { number: "P1-0008", originalNumber: "P1-0007", customerName: null, method: "cash", totalMinor: 1500, refundMinor: 1500, pointsMinor: 0, pointsBack: 0, pointsTaken: 0, reason: "تالف", lines: [{ name: "مياه", qtyMilli: 2000, totalMinor: 1500 }] } }));
     expect(r).toContain("P1-0007");
     expect(r).toContain("1.500");
-    const p = text(receiptRows({ ...base, payment: { customerName: "محمد", amountMinor: 50000, method: "cash", balanceMinor: 20000, at: "2026-10-24T10:00:00Z" } }));
+    const p = text(receiptRows({ ...base, payment: { customerName: "محمد", amountMinor: 50000, cash: true, parts: [{ method: "cash", amountMinor: 50000 }], balanceMinor: 20000, at: "2026-10-24T10:00:00Z" } }));
     expect(p).toContain("محمد");
     expect(p).toContain("50.000");
+    expect(p).toContain("كاش");
+    // Split: each way with its amount, and where the transfer went.
+    const s = text(receiptRows({ ...base, payment: { customerName: "محمد", amountMinor: 50000, cash: true, balanceMinor: 0, at: "2026-10-24T10:00:00Z", note: "دفعة شهر 10",
+      parts: [{ method: "cash", amountMinor: 20000 }, { method: "transfer", amountMinor: 30000, bank: "مصرف الوحدة", reference: "TRX-9" }] } }));
+    expect(s).toContain("تحويل مصرفي");
+    expect(s).toContain("30.000");
+    expect(s).toContain("مصرف الوحدة · TRX-9");
+    expect(s).toContain("دفعة شهر 10");
   });
 
   it("prints the shop's own details from its settings, and marks a reprint as a copy", async () => {

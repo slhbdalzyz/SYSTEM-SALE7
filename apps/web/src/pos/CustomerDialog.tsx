@@ -1,25 +1,27 @@
 import { useEffect, useState } from "react";
-import { creditRoom, formatMoney, toMinor, type CatalogCustomer } from "@pos/shared";
+import { creditRoom, formatMoney, type CatalogCustomer, type PayMethod } from "@pos/shared";
 import { api } from "../api";
 import { db } from "../localdb";
 import { session } from "../session";
-import { Modal } from "./dialogs";
+import { Modal, type TillBank } from "./dialogs";
+import { SettleForm, type SettlePart } from "./SettleForm";
 
 /** Pick the customer for this sale, add a new one, or take a payment on their balance. */
-export function CustomerDialog({ current, shiftId, onPick, onClose, onPaid }: {
+export function CustomerDialog({ current, shiftId, shopMethods, hidden, banks, onPick, onClose, onPaid }: {
   current: CatalogCustomer | null;
   shiftId: string | null;
+  shopMethods?: PayMethod[];
+  hidden?: string[];
+  banks?: TillBank[];
   onPick: (c: CatalogCustomer | null) => void;
   onClose: () => void;
-  onPaid: (c: CatalogCustomer, amountMinor: number, method: "cash" | "card") => void;
+  onPaid: (c: CatalogCustomer, parts: SettlePart[], bankNames: Record<string, string>, note: string) => void;
 }) {
   const [q, setQ] = useState("");
   const [list, setList] = useState<CatalogCustomer[]>([]);
   const [adding, setAdding] = useState(false);
   const [paying, setPaying] = useState<CatalogCustomer | null>(null);
   const [f, setF] = useState({ name: "", phone: "" });
-  const [amount, setAmount] = useState("");
-  const [method, setMethod] = useState<"cash" | "card">("cash");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,19 +48,17 @@ export function CustomerDialog({ current, shiftId, onPick, onClose, onPaid }: {
     }
   }
 
-  async function pay() {
+  async function pay(parts: SettlePart[], note: string, bankNames: Record<string, string>) {
     if (!paying) return;
-    const m = toMinor(Number(amount.replace(",", ".")) || 0);
-    if (m <= 0) return setError("المبلغ غير صحيح");
     setBusy(true);
     setError(null);
     try {
       const c = await api<CatalogCustomer>(`/customers/${paying.id}/payments`, {
         token: session.staffToken,
-        body: { id: crypto.randomUUID(), method, amountMinor: m, shiftId },
+        body: { parts, shiftId, ...(note ? { note } : {}) },
       });
       await db.customers.put(c);
-      onPaid(c, m, method);
+      onPaid(c, parts, bankNames, note);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -69,14 +69,7 @@ export function CustomerDialog({ current, shiftId, onPick, onClose, onPaid }: {
   if (paying) {
     return (
       <Modal title={`تسديد: ${paying.name}`} onClose={onClose}>
-        <div className="row"><span>الرصيد الحالي</span><span className="spacer" /><b className="num">{formatMoney(paying.balanceMinor)}</b></div>
-        <label>المبلغ (د.ل)<input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus onKeyDown={(e) => e.key === "Enter" && pay()} /></label>
-        <div className="tabs">
-          <button className={method === "cash" ? "active" : ""} onClick={() => setMethod("cash")}>كاش</button>
-          <button className={method === "card" ? "active" : ""} onClick={() => setMethod("card")}>بطاقة</button>
-        </div>
-        {error && <div className="error">{error}</div>}
-        <div className="row"><span className="spacer" /><button onClick={() => setPaying(null)}>رجوع</button><button className="primary" disabled={busy} onClick={pay}>تسجيل التسديد</button></div>
+        <SettleForm balanceMinor={paying.balanceMinor} shopMethods={shopMethods} hidden={hidden} banks={banks} busy={busy} error={error} onSubmit={pay} onBack={() => { setPaying(null); setError(null); }} />
       </Modal>
     );
   }
@@ -108,7 +101,7 @@ export function CustomerDialog({ current, shiftId, onPick, onClose, onPaid }: {
                     </div>
                   </div>
                   <span className="spacer" />
-                  {c.balanceMinor > 0 && <button onClick={() => { setPaying(c); setAmount(String(c.balanceMinor / 1000)); }}>تسديد</button>}
+                  {c.balanceMinor > 0 && <button onClick={() => { setPaying(c); setError(null); }}>تسديد</button>}
                   <button className="primary" onClick={() => onPick(c)}>اختيار</button>
                 </div>
               );
