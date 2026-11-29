@@ -34,9 +34,11 @@ export const FLOWS = `
     CROSS JOIN LATERAL (SELECT CASE WHEN p.method = 'cash' THEN 'cash' WHEN p.method IN ('transfer', 'cheque') THEN 'transfer' ELSE 'card' END AS account) x
    WHERE p.tenant_id = $1 AND p.method NOT IN ('credit', 'payroll', 'points')
   UNION ALL
-  SELECT cp.created_at, (cp.created_at AT TIME ZONE '${TZ}')::date, cp.method, ${bank("cp.bank_account_id", "cp.method")},
-         'customer', cp.amount_minor, c.name, cp.note, NULL, 'c:' || cp.id
-    FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id WHERE cp.tenant_id = $1
+  SELECT cp.created_at, (cp.created_at AT TIME ZONE '${TZ}')::date, x.account, ${bank("cp.bank_account_id", "x.account")},
+         'customer', cp.amount_minor, c.name, NULLIF(concat_ws(' · ', cp.label, cp.reference, cp.note), ''), NULL, 'c:' || cp.id
+    FROM customer_payments cp JOIN customers c ON c.id = cp.customer_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN cp.method = 'cash' THEN 'cash' WHEN cp.method IN ('transfer', 'cheque') THEN 'transfer' ELSE 'card' END AS account) x
+   WHERE cp.tenant_id = $1
   UNION ALL
   SELECT sp.created_at, (sp.created_at AT TIME ZONE '${TZ}')::date, x.account, ${bank("sp.bank_account_id", "x.account")},
          'supplier', -sp.amount_minor, su.name, sp.note, NULL, 's:' || sp.id

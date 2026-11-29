@@ -3,9 +3,14 @@ import { PRICE_TIER_LABELS, formatMoney, readShopSettings, type CustomerTier, to
 import { sendDebtReminder } from "../whatsapp";
 import { Modal } from "../pos/dialogs";
 import type { Call } from "./Admin";
+import { OfficeSettle } from "./OfficeSettle";
+import { partDetail, partName } from "../pos/settleText";
 
-interface Entry { at: string; type: "sale" | "return" | "payment"; ref: string; amount_minor: number; balance_minor: number }
-const TYPE = { sale: "فاتورة آجل", return: "مرتجع", payment: "تسديد" } as const;
+interface Entry {
+  at: string; type: "sale" | "return" | "payment" | "opening"; ref: string; amount_minor: number; balance_minor: number;
+  label?: string | null; bank?: string | null; reference?: string | null; note?: string | null; by_name?: string | null;
+}
+const TYPE = { sale: "فاتورة آجل", return: "مرتجع", payment: "تسديد", opening: "رصيد سابق" } as const;
 
 interface PointsEntry { id: string; points: number; kind: "earn" | "redeem" | "return" | "adjust"; note: string | null; created_at: string; sale_number: string | null; user_name: string | null }
 const POINTS_KIND = { earn: "كسب", redeem: "صرف", return: "مرتجع", adjust: "تعديل يدوي" } as const;
@@ -24,6 +29,7 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
   const [error, setError] = useState<string | null>(null);
   const [shop, setShop] = useState<{ name: string; settings: ShopSettings } | null>(null);
   const [remind, setRemind] = useState(false);
+  const [settling, setSettling] = useState<CatalogCustomer | null>(null);
   const [sent, setSent] = useState<Set<string>>(new Set());
   useEffect(() => void call<{ name: string; settings: unknown }>("/settings").then((r) => setShop({ name: r.name, settings: readShopSettings(r.settings) })).catch(() => undefined), [call]);
   const owing = list.filter((c) => c.balanceMinor > 0).sort((a, b) => b.balanceMinor - a.balanceMinor);
@@ -73,6 +79,7 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
                   <td className="num">{c.creditLimitMinor === null ? "بدون حد" : c.creditLimitMinor === 0 ? "بدون آجل" : formatMoney(c.creditLimitMinor)}</td>
                   {loyalty && <td className="num">⭐ {c.points ?? 0}</td>}
                   <td className="row">
+                    {c.balanceMinor > 0 && <button className="primary" onClick={() => setSettling(c)}>💵 تسديد</button>}
                     <button onClick={async () => setStatement(await call(`/customers/${c.id}/statement`))}>كشف حساب</button>
                     {c.priceTier && c.priceTier !== "retail" && <button onClick={async () => setProjects({ customer: c, rows: await call(`/customers/${c.id}/projects`) })}>🏗️ المشاريع</button>}
                     {c.balanceMinor > 0 && <button onClick={() => nudge(c)} title={c.phone ? "" : "ما عندهش رقم: تختار المحادثة من الواتساب"}>{sent.has(c.id) ? "✓ تذكير" : "📲 تذكير"}</button>}
@@ -152,7 +159,12 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
               {statement.entries.map((e, i) => (
                 <tr key={i}>
                   <td className="num">{new Date(e.at).toLocaleDateString("en-GB")}</td>
-                  <td>{TYPE[e.type]} <span className="num muted">{e.type === "payment" ? (e.ref === "cash" ? "كاش" : "بطاقة") : e.ref}</span></td>
+                  <td>
+                    {TYPE[e.type]}{" "}
+                    {e.type === "payment" ? <span className="muted">{partName({ method: e.ref, label: e.label })}</span> : <span className="num muted">{e.ref}</span>}
+                    {e.type === "payment" && (e.bank || e.reference) && <div className="muted small">🏦 {partDetail(e)}</div>}
+                    {e.type === "payment" && (e.note || e.by_name) && <div className="muted small">{[e.note, e.by_name && `سجّلها ${e.by_name}`].filter(Boolean).join(" · ")}</div>}
+                  </td>
                   <td className="num">{formatMoney(e.amount_minor)}</td>
                   <td className="num">{formatMoney(e.balance_minor)}</td>
                 </tr>
@@ -162,6 +174,10 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
           {statement.entries.length === 0 && <span className="muted">ما فيش حركات</span>}
           <div className="row"><b>الرصيد الحالي</b><span className="spacer" /><b className="num">{formatMoney(statement.customer.balanceMinor)}</b></div>
         </Modal>
+      )}
+      {settling && (
+        <OfficeSettle call={call} customer={settling} shop={shop} onClose={() => setSettling(null)}
+          onDone={async (c) => { setList((l) => l.map((x) => (x.id === c.id ? c : x))); if (statement?.customer.id === c.id) setStatement(await call(`/customers/${c.id}/statement`)); }} />
       )}
       {projects && (
         <Modal title={`🏗️ مشاريع ${projects.customer.name}`} onClose={() => setProjects(null)}>

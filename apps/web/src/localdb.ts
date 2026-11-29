@@ -29,6 +29,8 @@ export interface LocalSale {
   reason?: string;
   /** A drawer move that is a loan's or a deposit's: counted apart in the shift report. */
   loan?: LoanMoveKind;
+  /** A payment on a customer's balance: how it was paid (the cash part is in cashInMinor too). */
+  debtParts?: { method: string; label?: string; amountMinor: number }[];
 }
 
 export type LoanMoveKind = "loan_out" | "loan_back" | "deposit_in" | "deposit_out";

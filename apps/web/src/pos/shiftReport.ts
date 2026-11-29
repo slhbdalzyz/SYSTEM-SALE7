@@ -1,6 +1,7 @@
 import { formatMoney } from "@pos/shared";
 import { computeLine, computeTotals, type PaymentMethod } from "@pos/shared";
 import type { LoanMoveKind, LocalSale } from "../localdb";
+import { partName } from "./settleText";
 
 /** What a shift did, worked out on the till from its own sales, so it prints even offline. */
 export interface ShiftReport {
@@ -16,6 +17,8 @@ export interface ShiftReport {
   returns: number;
   returnsMinor: number;
   debtPaidCashMinor: number;
+  /** Debts paid other than in cash, by the name of the way: in the card machine or the bank, not the drawer. */
+  debtPaidOther?: Record<string, number>;
   /** Money put into or taken out of the drawer during the shift. */
   drawerMoves?: { kind: "in" | "out"; amountMinor: number; reason: string }[];
   /** Loans out and back, deposits in and out: in the drawer's count, but not a shortage or a sale. */
@@ -86,6 +89,7 @@ export function shiftReport(shift: { openedAt: string; openingCashMinor: number 
   const items = new Map<string, { name: string; qtyMilli: number; totalMinor: number }>();
   const drawerMoves: NonNullable<ShiftReport["drawerMoves"]> = [];
   const loans: Record<LoanMoveKind, number> = { loan_out: 0, loan_back: 0, deposit_in: 0, deposit_out: 0 };
+  const debtOther: Record<string, number> = {};
   let sales = 0, salesMinor = 0, discountMinor = 0, promoMinor = 0, returns = 0, returnsMinor = 0, debtPaidCashMinor = 0, cash = 0;
   for (const s of list) {
     cash += s.cashInMinor - s.changeMinor;
@@ -104,6 +108,7 @@ export function shiftReport(shift: { openedAt: string; openingCashMinor: number 
     }
     if (s.kind === "payment") {
       debtPaidCashMinor += s.cashInMinor;
+      for (const p of s.debtParts ?? []) if (p.method !== "cash") debtOther[partName(p)] = (debtOther[partName(p)] ?? 0) + p.amountMinor;
       continue;
     }
     if (!s.input) continue;
@@ -124,7 +129,7 @@ export function shiftReport(shift: { openedAt: string; openingCashMinor: number 
   }
   return {
     openedAt: shift.openedAt, closedAt, openingCashMinor: shift.openingCashMinor, sales, salesMinor, byMethod, discountMinor, promoMinor,
-    returns, returnsMinor, debtPaidCashMinor, drawerMoves, ...(Object.values(loans).some(Boolean) ? { loans } : {}), expectedCashMinor: shift.openingCashMinor + cash, countedCashMinor,
+    returns, returnsMinor, debtPaidCashMinor, ...(Object.keys(debtOther).length ? { debtPaidOther: debtOther } : {}), drawerMoves, ...(Object.values(loans).some(Boolean) ? { loans } : {}), expectedCashMinor: shift.openingCashMinor + cash, countedCashMinor,
     items: [...items.values()].sort((a, b) => b.totalMinor - a.totalMinor).slice(0, 10),
   };
 }

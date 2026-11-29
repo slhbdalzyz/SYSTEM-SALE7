@@ -1,13 +1,82 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { customerInputSchema, type CatalogCustomer } from "@pos/shared";
-import { audit } from "../db";
+import { OTHER_METHODS, customerInputSchema, type CatalogCustomer } from "@pos/shared";
+import { audit, inTx, type Tx } from "../db";
+import { ownBank } from "./money";
 import { HttpError, authenticate, requireDevice, requirePerm } from "../auth";
 
 function conflict(e: unknown): never {
   const err = e as { code?: string };
   if (err.code === "23505") throw new HttpError(409, "رقم الهاتف مسجل لعميل ثاني");
   throw e;
+}
+
+/** One part of a payment on a customer's balance: cash, or any way a sale can be paid. */
+const settlePart = z.object({
+  id: z.string().uuid(),
+  method: z.enum(["cash", ...OTHER_METHODS]),
+  amountMinor: z.number().int().positive(),
+  /** The shop's own name for the way (one of its added methods). */
+  label: z.string().trim().max(40).optional(),
+  bankAccountId: z.string().uuid().nullable().optional(),
+  /** The transfer or cheque number. */
+  reference: z.string().trim().max(60).optional(),
+});
+export type SettlePart = z.infer<typeof settlePart>;
+
+/**
+ * The body of a payment on a balance: several parts (some cash, the rest by transfer…), or the
+ * old single `{ id, method, amountMinor }` that tills on an older version still send.
+ */
+const settleBody = z
+  .object({
+    parts: z.array(settlePart).min(1).max(8).optional(),
+    id: z.string().uuid().optional(),
+    method: z.enum(["cash", ...OTHER_METHODS]).optional(),
+    amountMinor: z.number().int().positive().optional(),
+    shiftId: z.string().uuid().nullable().optional(),
+    storeId: z.string().uuid().optional(),
+    note: z.string().trim().max(200).optional(),
+  })
+  .transform((b, ctx) => {
+    const parts = b.parts ?? (b.id && b.method && b.amountMinor ? [{ id: b.id, method: b.method, amountMinor: b.amountMinor }] : null);
+    if (!parts) {
+      ctx.addIssue({ code: "custom", message: "المبلغ وطريقة الدفع مطلوبين" });
+      return z.NEVER;
+    }
+    if (new Set(parts.map((p) => p.id)).size !== parts.length) {
+      ctx.addIssue({ code: "custom", message: "أجزاء الدفع مكررة" });
+      return z.NEVER;
+    }
+    return { parts, shiftId: b.shiftId ?? null, storeId: b.storeId, note: b.note || null };
+  });
+
+/**
+ * Records the parts of one payment. A transfer or a cheque goes to the bank account the customer
+ * sent it to (the shop's default when none is picked); a card or a wallet to the picked account,
+ * else the one this till's card machine pays into. The ids come from the client, so a retry adds
+ * nothing twice. Returns the parts that were new.
+ */
+export async function settle(tx: Tx, a: { tid: string; customerId: string; storeId: string; deviceId: string | null; shiftId: string | null; userId: string; note: string | null; parts: SettlePart[] }) {
+  const added: SettlePart[] = [];
+  for (const p of a.parts) {
+    const picked = p.method === "cash" ? null : await ownBank(tx, a.tid, p.bankAccountId);
+    const r = await tx.query(
+      `INSERT INTO customer_payments (id, tenant_id, customer_id, store_id, device_id, shift_id, user_id, method, amount_minor, note, label, reference, bank_account_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+               COALESCE($13::uuid, CASE WHEN $8 NOT IN ('cash', 'transfer', 'cheque') THEN (SELECT card_bank_id FROM devices WHERE id = $5 AND tenant_id = $2) END))
+       ON CONFLICT (id) DO NOTHING RETURNING id`,
+      [p.id, a.tid, a.customerId, a.storeId, a.deviceId, a.shiftId, a.userId, p.method, p.amountMinor, a.note, p.label || null, p.reference || null, picked],
+    );
+    if (r.rowCount) added.push(p);
+  }
+  if (added.length) {
+    await audit(tx, {
+      tenantId: a.tid, userId: a.userId, deviceId: a.deviceId, action: "customer.payment", entity: "customer", entityId: a.customerId,
+      data: { amount: added.reduce((x, p) => x + p.amountMinor, 0), method: added.length === 1 ? added[0].method : "split", parts: added.map((p) => ({ method: p.method, amount: p.amountMinor, ...(p.label ? { label: p.label } : {}), ...(p.reference ? { reference: p.reference } : {}) })) },
+    });
+  }
+  return added;
 }
 
 export async function customerRoutes(app: FastifyInstance) {
@@ -69,27 +138,35 @@ export async function customerRoutes(app: FastifyInstance) {
     return (await list(req.user.tid, undefined, id))[0];
   });
 
-  /** A customer pays down their balance at the counter. The id comes from the device so a retry is safe. */
+  /** A customer pays down their balance at the counter, in one way or split across several. */
   app.post("/customers/:id/payments", { preHandler: requireDevice }, async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const b = z
-      .object({ id: z.string().uuid(), method: z.enum(["cash", "card"]), amountMinor: z.number().int().positive(), shiftId: z.string().uuid().nullable().optional(), note: z.string().max(200).optional() })
-      .parse(req.body);
+    const b = settleBody.parse(req.body);
     const c = (await list(req.user.tid, undefined, id))[0];
     if (!c) throw new HttpError(404, "العميل غير موجود");
     if (b.shiftId) {
       const sh = await app.db.query(`SELECT 1 FROM shifts WHERE id = $1 AND tenant_id = $2 AND device_id = $3`, [b.shiftId, req.user.tid, req.user.did]);
       if (!sh.rowCount) throw new HttpError(400, "الوردية غير موجودة على هذا الجهاز");
     }
-    const r = await app.db.query(
-      `INSERT INTO customer_payments (id, tenant_id, customer_id, store_id, device_id, shift_id, user_id, method, amount_minor, note, bank_account_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $8 = 'card' THEN (SELECT card_bank_id FROM devices WHERE id = $5 AND tenant_id = $2) END)
-       ON CONFLICT (id) DO NOTHING RETURNING id`,
-      [b.id, req.user.tid, id, req.user.sid, req.user.did, b.shiftId ?? null, req.user.sub, b.method, b.amountMinor, b.note ?? null],
+    await inTx(app.db, (tx) => settle(tx, { tid: req.user.tid, customerId: id, storeId: req.user.sid!, deviceId: req.user.did!, shiftId: b.shiftId, userId: req.user.sub, note: b.note, parts: b.parts }));
+    return (await list(req.user.tid, undefined, id))[0];
+  });
+
+  /**
+   * The owner or a manager takes a payment from the office or the phone (a transfer that came to
+   * the bank, a cheque handed over…). No till and no shift: it shows in the treasury, not in a drawer.
+   */
+  app.post("/customers/:id/settle", managers, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const b = settleBody.parse(req.body);
+    const c = (await list(req.user.tid, undefined, id))[0];
+    if (!c) throw new HttpError(404, "العميل غير موجود");
+    const st = await app.db.query(
+      `SELECT id FROM stores WHERE tenant_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY (id = $2) DESC NULLS LAST, active DESC, created_at LIMIT 1`,
+      [req.user.tid, b.storeId ?? null],
     );
-    if (r.rowCount) {
-      await audit(app.db, { tenantId: req.user.tid, userId: req.user.sub, deviceId: req.user.did, action: "customer.payment", entity: "customer", entityId: id, data: { amount: b.amountMinor, method: b.method } });
-    }
+    if (!st.rows[0] || (b.storeId && st.rows[0].id !== b.storeId)) throw new HttpError(400, "الفرع غير موجود");
+    await inTx(app.db, (tx) => settle(tx, { tid: req.user.tid, customerId: id, storeId: st.rows[0].id, deviceId: null, shiftId: null, userId: req.user.sub, note: b.note, parts: b.parts }));
     return (await list(req.user.tid, undefined, id))[0];
   });
 
@@ -100,12 +177,16 @@ export async function customerRoutes(app: FastifyInstance) {
     if (!c) throw new HttpError(404, "العميل غير موجود");
     const r = await app.db.query(
       `SELECT * FROM (
-         SELECT s.created_at AS at, s.kind AS type, s.number AS ref, p.amount_minor AS amount_minor
+         SELECT s.created_at AS at, s.kind AS type, s.number AS ref, p.amount_minor AS amount_minor,
+                NULL::text AS label, NULL::text AS bank, NULL::text AS reference, NULL::text AS note, NULL::text AS by_name
          FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.customer_id = $1 AND p.method = 'credit'
          UNION ALL
-         SELECT cp.created_at, 'payment', cp.method, -cp.amount_minor FROM customer_payments cp WHERE cp.customer_id = $1
+         SELECT cp.created_at, 'payment', cp.method, -cp.amount_minor, cp.label,
+                (SELECT ba.bank_name || COALESCE(' · ' || ba.name, '') FROM bank_accounts ba WHERE ba.id = cp.bank_account_id), cp.reference, cp.note,
+                (SELECT u.name FROM users u WHERE u.id = cp.user_id)
+           FROM customer_payments cp WHERE cp.customer_id = $1
          UNION ALL
-         SELECT c.created_at, 'opening', '', c.opening_balance_minor FROM customers c WHERE c.id = $1 AND c.opening_balance_minor <> 0
+         SELECT c.created_at, 'opening', '', c.opening_balance_minor, NULL, NULL, NULL, NULL, NULL FROM customers c WHERE c.id = $1 AND c.opening_balance_minor <> 0
        ) t ORDER BY at, type = 'opening' DESC`,
       [id],
     );
