@@ -509,3 +509,24 @@ describe("the invoice: columns, unit, words, terms and pages", async () => {
     expect(input.lines[0]).toMatchObject({ unitName: "شد 6", code: "6191234500028" });
   });
 });
+
+describe("the customer's statement on paper", async () => {
+  const { pageHtml } = await import("../src/hardware/pageInvoice");
+  const { readShopSettings } = await import("@pos/shared");
+  const shop = { name: "النور", settings: readShopSettings({ receipt: { stamp: "data:image/png;base64,STAMP" } }) };
+  const base = { storeName: "النور", deviceName: "", cashierName: "", shop };
+
+  it("lists the due invoices with their items, what is left on each, the stamp and the balance in words", () => {
+    const html = pageHtml({ ...base, statement: { customerName: "سنوسي", customerPhone: "0913804361", mode: "due", balanceMinor: 1585500, rows: [
+      { at: "2026-12-01T10:00:00Z", label: "فاتورة", ref: "P9-15", totalMinor: 1585500, amountMinor: 1585500, balanceMinor: 1585500, lines: [{ name: "اسمنت", unitName: "شوال", qtyMilli: 20000, priceMinor: 45000, totalMinor: 900000 }] },
+    ] } }, { size: "A4", textScale: 1, marginMm: 0 });
+    for (const s of ["كشف الفواتير المستحقة مفصّل", "سنوسي", "0913804361", "P9-15", "اسمنت", "شوال", "1,585.500", "data:image/png;base64,STAMP", "فقط", "توقيع العميل"]) expect(html).toContain(s);
+  });
+
+  it("shows all the movement in a period with the balance carried in", () => {
+    const html = pageHtml({ ...base, statement: { customerName: "سنوسي", mode: "all", from: "2026-11-01", carriedMinor: 5000, balanceMinor: 2000, rows: [
+      { at: "2026-11-05T10:00:00Z", label: "تسديد", ref: "كاش", amountMinor: -3000, balanceMinor: 2000 },
+    ] } }, { size: "A4", textScale: 1, marginMm: 0 });
+    for (const s of ["كشف حساب", "رصيد سابق للفترة", "مجموع الدائن", "3.000", "2.000"]) expect(html).toContain(s);
+  });
+});

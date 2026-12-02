@@ -54,6 +54,34 @@ export interface ReceiptData {
   loan?: LoanSlip;
   /** A slip for the kitchen: what to make, with no prices. */
   kitchen?: { label: string; orderType: OrderType; at: string; lines: KitchenLine[] };
+  /** A customer's statement (A4/A5 only): what is owed invoice by invoice, or all the movement. */
+  statement?: StatementDoc;
+}
+
+export interface StatementLine { name: string; unitName?: string | null; qtyMilli: number; priceMinor: number; totalMinor: number }
+export interface StatementRow {
+  at: string;
+  /** «فاتورة», «مرتجع», «تسديد», «رصيد سابق»… */
+  label: string;
+  ref?: string | null;
+  note?: string | null;
+  /** + owed by the customer, − paid by him. */
+  amountMinor: number;
+  /** "all": the running balance; "due": what is still owed on this invoice. */
+  balanceMinor: number;
+  totalMinor?: number;
+  lines?: StatementLine[];
+}
+export interface StatementDoc {
+  customerName: string;
+  customerPhone?: string | null;
+  mode: "due" | "all";
+  from?: string | null;
+  to?: string | null;
+  /** "all" from a date: the balance carried in. */
+  carriedMinor?: number;
+  rows: StatementRow[];
+  balanceMinor: number;
 }
 
 /**

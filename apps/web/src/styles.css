@@ -1120,3 +1120,19 @@ html.app-dark .ticket.ready { background: #0f3324; }
 .swatch { width: 26px; height: 26px; min-width: 0; padding: 0; border-radius: 50%; border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--line); }
 .size-defaults { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; justify-items: start; }
 .receipt-preview .page-preview { box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+/* A customer's file */
+.file-head { margin-bottom: 8px; gap: 12px; }
+.danger-text { color: var(--danger); }
+.statement-grid { display: grid; grid-template-columns: 1fr 300px; gap: 16px; align-items: start; }
+.row.wrap { flex-wrap: wrap; }
+.row.inline { color: var(--ink); gap: 6px; }
+.row.inline input { width: auto; }
+.file-table tr.clickable { cursor: pointer; }
+.file-table tr.clickable:hover td { background: var(--bg); }
+.file-table tr.file-lines td { padding-top: 0; background: var(--bg); }
+.file-line { display: grid; grid-template-columns: 1fr 90px 90px 90px; gap: 8px; font-size: .88em; color: var(--muted); padding: 2px 0; }
+.file-line.buy { grid-template-columns: 90px 80px 1fr 90px 90px 100px; }
+.file-line .num { text-align: right; }
+.ok-notice { background: #dcfce7; color: var(--ok); }
+@media (max-width: 900px) { .statement-grid { grid-template-columns: 1fr; } .statement-grid .receipt-preview { display: none; } }
+.cust-box .cust-bought { width: 100%; margin-top: 6px; }

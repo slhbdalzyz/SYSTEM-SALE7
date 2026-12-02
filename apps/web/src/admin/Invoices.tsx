@@ -294,7 +294,7 @@ export function Invoices({ call, storeId, stores }: { call: Call; storeId: strin
   );
 }
 
-function InvoiceDetail({ call, id, onClose, onOpen }: { call: Call; id: string; onClose: () => void; onOpen: (id: string) => void }) {
+export function InvoiceDetail({ call, id, onClose, onOpen }: { call: Call; id: string; onClose: () => void; onOpen: (id: string) => void }) {
   const [d, setD] = useState<Detail | null>(null);
   const [shop, setShop] = useState<{ name: string; settings: ShopSettings } | null>(null);
   const [error, setError] = useState<string | null>(null);

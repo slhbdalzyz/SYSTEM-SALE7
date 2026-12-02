@@ -178,20 +178,121 @@ export async function customerRoutes(app: FastifyInstance) {
     const r = await app.db.query(
       `SELECT * FROM (
          SELECT s.created_at AS at, s.kind AS type, s.number AS ref, p.amount_minor AS amount_minor,
-                NULL::text AS label, NULL::text AS bank, NULL::text AS reference, NULL::text AS note, NULL::text AS by_name
+                NULL::text AS label, NULL::text AS bank, NULL::text AS reference, NULL::text AS note, NULL::text AS by_name, s.id AS sale_id
          FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.customer_id = $1 AND p.method = 'credit'
          UNION ALL
          SELECT cp.created_at, 'payment', cp.method, -cp.amount_minor, cp.label,
                 (SELECT ba.bank_name || COALESCE(' · ' || ba.name, '') FROM bank_accounts ba WHERE ba.id = cp.bank_account_id), cp.reference, cp.note,
                 (SELECT u.name FROM users u WHERE u.id = cp.user_id)
+                , NULL::uuid
            FROM customer_payments cp WHERE cp.customer_id = $1
          UNION ALL
-         SELECT c.created_at, 'opening', '', c.opening_balance_minor, NULL, NULL, NULL, NULL, NULL FROM customers c WHERE c.id = $1 AND c.opening_balance_minor <> 0
+         SELECT c.created_at, 'opening', '', c.opening_balance_minor, NULL, NULL, NULL, NULL, NULL, NULL FROM customers c WHERE c.id = $1 AND c.opening_balance_minor <> 0
        ) t ORDER BY at, type = 'opening' DESC`,
       [id],
     );
     let running = 0;
     const entries = r.rows.map((e) => ({ ...e, balance_minor: (running += e.amount_minor) }));
     return { customer: c, entries };
+  });
+
+  // ── The customer's file: every invoice (due or paid), every item bought ──────────────
+
+  /**
+   * Every invoice of the customer, newest first, with what is still owed on each. Payments are
+   * not tied to invoices, so the balance is laid on the newest credit invoices (the oldest debt
+   * is paid first); the rest are paid. The opening balance from the notebook counts as the oldest.
+   */
+  async function invoicesOf(tid: string, id: string) {
+    const c = (await list(tid, undefined, id))[0];
+    if (!c) throw new HttpError(404, "العميل غير موجود");
+    const r = await app.db.query(
+      `SELECT s.id, s.number, s.kind, s.created_at, s.total_minor,
+              COALESCE((SELECT sum(p.amount_minor) FROM payments p WHERE p.sale_id = s.id AND p.method = 'credit'), 0)::bigint AS credit_minor,
+              (SELECT count(*) FROM sale_lines l WHERE l.sale_id = s.id)::int AS lines,
+              st.name AS store_name, u.name AS cashier
+         FROM sales s LEFT JOIN stores st ON st.id = s.store_id LEFT JOIN users u ON u.id = s.user_id
+        WHERE s.tenant_id = $1 AND s.customer_id = $2
+        ORDER BY s.created_at DESC LIMIT 5000`,
+      [tid, id],
+    );
+    const op = await app.db.query(`SELECT created_at, opening_balance_minor FROM customers WHERE id = $1`, [id]);
+    let left = Math.max(0, Number(c.balanceMinor));
+    const rows = r.rows.map((s) => {
+      const credit = Number(s.credit_minor);
+      const due = s.kind === "sale" && credit > 0 ? Math.min(credit, left) : 0;
+      left -= due;
+      const status = s.kind === "return" ? "return" : credit <= 0 ? "paid" : due === 0 ? "settled" : due < credit ? "partial" : "due";
+      return { id: s.id as string, number: s.number as string, kind: s.kind as string, at: s.created_at, totalMinor: Number(s.total_minor), creditMinor: credit, dueMinor: due, status, lines: s.lines as number, storeName: s.store_name as string | null, cashier: s.cashier as string | null };
+    });
+    const opening = Number(op.rows[0]?.opening_balance_minor ?? 0);
+    const openingDue = opening > 0 ? Math.min(opening, left) : 0;
+    return { customer: c, invoices: rows, opening: opening ? { at: op.rows[0].created_at, amountMinor: opening, dueMinor: openingDue } : null };
+  }
+
+  app.get("/customers/:id/invoices", { preHandler: authenticate }, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return invoicesOf(req.user.tid, id);
+  });
+
+  /** The lines of some of the customer's invoices (for a detailed statement). */
+  app.get("/customers/:id/invoice-lines", { preHandler: authenticate }, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { ids } = z.object({ ids: z.string().max(40_000) }).parse(req.query);
+    const list = ids.split(",").filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 1000);
+    if (!list.length) return {};
+    const r = await app.db.query(
+      `SELECT l.sale_id, l.name, l.qty_milli, l.price_minor, l.discount_minor, l.total_minor, pu.name AS unit_name
+         FROM sale_lines l JOIN sales s ON s.id = l.sale_id LEFT JOIN product_units pu ON pu.id = l.unit_id
+        WHERE s.tenant_id = $1 AND s.customer_id = $2 AND l.sale_id = ANY($3::uuid[])
+        ORDER BY l.sale_id, l.id`,
+      [req.user.tid, id, list],
+    );
+    const out: Record<string, { name: string; unitName: string | null; qtyMilli: number; priceMinor: number; discountMinor: number; totalMinor: number }[]> = {};
+    for (const l of r.rows) (out[l.sale_id] ??= []).push({ name: l.name, unitName: l.unit_name, qtyMilli: Number(l.qty_milli), priceMinor: Number(l.price_minor), discountMinor: Number(l.discount_minor), totalMinor: Number(l.total_minor) });
+    return out;
+  });
+
+  /**
+   * What the customer has bought: each item once, with how many times, how much in all, the first
+   * and last time and the last price. `q` finds an item by name, SKU or barcode.
+   */
+  app.get("/customers/:id/items", { preHandler: authenticate }, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { q } = z.object({ q: z.string().trim().max(80).optional() }).parse(req.query);
+    const r = await app.db.query(
+      `SELECT l.product_id, p.name,
+              count(DISTINCT s.id) FILTER (WHERE s.kind = 'sale')::int AS times,
+              COALESCE(sum(l.qty_milli * u.factor_milli / 1000), 0)::bigint AS base_qty_milli,
+              (SELECT bu.name FROM product_units bu WHERE bu.product_id = p.id AND bu.is_base LIMIT 1) AS base_unit,
+              COALESCE(sum(l.total_minor), 0)::bigint AS total_minor,
+              min(s.created_at) AS first_at, max(s.created_at) AS last_at,
+              (array_agg(l.price_minor ORDER BY s.created_at DESC) FILTER (WHERE s.kind = 'sale'))[1] AS last_price_minor,
+              (array_agg(u.name ORDER BY s.created_at DESC) FILTER (WHERE s.kind = 'sale'))[1] AS last_unit
+         FROM sale_lines l JOIN sales s ON s.id = l.sale_id JOIN products p ON p.id = l.product_id JOIN product_units u ON u.id = l.unit_id
+        WHERE s.tenant_id = $1 AND s.customer_id = $2
+          AND ($3::text IS NULL OR p.name ILIKE '%' || $3 || '%' OR l.name ILIKE '%' || $3 || '%' OR p.sku = $3
+               OR EXISTS (SELECT 1 FROM barcodes b JOIN product_units bu ON bu.id = b.unit_id WHERE bu.product_id = p.id AND b.code = $3))
+        GROUP BY l.product_id, p.id, p.name
+        ORDER BY max(s.created_at) DESC LIMIT 2000`,
+      [req.user.tid, id, q || null],
+    );
+    return r.rows.map((x) => ({
+      productId: x.product_id as string, name: x.name as string, times: x.times as number, qtyMilli: Number(x.base_qty_milli), unit: x.base_unit as string | null,
+      totalMinor: Number(x.total_minor), firstAt: x.first_at, lastAt: x.last_at, lastPriceMinor: x.last_price_minor === null ? null : Number(x.last_price_minor), lastUnit: x.last_unit as string | null,
+    }));
+  });
+
+  /** Each time the customer bought one item: when, how many, at what price, on which invoice. */
+  app.get("/customers/:id/items/:productId", { preHandler: authenticate }, async (req) => {
+    const { id, productId } = z.object({ id: z.string().uuid(), productId: z.string().uuid() }).parse(req.params);
+    const r = await app.db.query(
+      `SELECT s.id AS sale_id, s.number, s.kind, s.created_at, l.name, l.qty_milli, l.price_minor, l.discount_minor, l.total_minor, u.name AS unit_name
+         FROM sale_lines l JOIN sales s ON s.id = l.sale_id LEFT JOIN product_units u ON u.id = l.unit_id
+        WHERE s.tenant_id = $1 AND s.customer_id = $2 AND l.product_id = $3
+        ORDER BY s.created_at DESC LIMIT 1000`,
+      [req.user.tid, id, productId],
+    );
+    return r.rows.map((x) => ({ saleId: x.sale_id as string, number: x.number as string, kind: x.kind as string, at: x.created_at, name: x.name as string, unitName: x.unit_name as string | null, qtyMilli: Number(x.qty_milli), priceMinor: Number(x.price_minor), discountMinor: Number(x.discount_minor), totalMinor: Number(x.total_minor) }));
   });
 }

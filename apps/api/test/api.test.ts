@@ -243,6 +243,23 @@ describe("customers, credit and returns", () => {
     expect(st.body.entries.at(-1).balance_minor).toBe(6600);
   });
 
+  it("keeps the customer's file: due and paid invoices, items bought and when", async () => {
+    const f = (await call("GET", `/customers/${customerId}/invoices`, owner)).body;
+    // 6.600 still owed: laid on the newest credit invoice first.
+    expect(f.invoices.map((i: { number: string; dueMinor: number; status: string }) => [i.number, i.dueMinor, i.status])).toEqual([["P1-C3", 5600, "due"], ["P1-C2", 1000, "partial"]]);
+    const lines = (await call("GET", `/customers/${customerId}/invoice-lines?ids=${creditSale.id}`, owner)).body;
+    expect(lines[creditSale.id][0]).toMatchObject({ name: "بيبسي", qtyMilli: 4000, priceMinor: 1500 });
+    const items = (await call("GET", `/customers/${customerId}/items`, owner)).body;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ productId: pepsi.productId, times: 2, qtyMilli: 8000, lastPriceMinor: 1500 });
+    expect((await call("GET", `/customers/${customerId}/items?q=${encodeURIComponent("بيبس")}`, cashierToken)).body).toHaveLength(1);
+    expect((await call("GET", `/customers/${customerId}/items?q=${encodeURIComponent("حليب")}`, cashierToken)).body).toHaveLength(0);
+    const hist = (await call("GET", `/customers/${customerId}/items/${pepsi.productId}`, owner)).body;
+    expect(hist.map((h: { number: string }) => h.number)).toEqual(["P1-C3", "P1-C2"]);
+    const st = (await call("GET", `/customers/${customerId}/statement`, owner)).body;
+    expect(st.entries[0].sale_id).toBe(creditSale.id);
+  });
+
   it("finds a sale by number with what can still be returned", async () => {
     const r = await call("GET", `/sales/lookup?number=${creditSale.number}`, cashierToken);
     const short = creditSale.number.replace(/-0*(\d+)$/, "-$1");

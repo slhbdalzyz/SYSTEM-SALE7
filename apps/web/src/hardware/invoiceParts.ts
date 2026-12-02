@@ -16,7 +16,7 @@ export const saleTitle = (d: ReceiptData, fallback = "فاتورة مبيعات"
  * A line's name for the paper. With the unit in its own column, the "(كرتونة)" the till adds to an
  * item sold in another packing comes off the name, so it does not say it twice.
  */
-export function lineName(l: Line, unitColumn: boolean): string {
+export function lineName(l: Pick<Line, "name"> & { unitName?: string | null }, unitColumn: boolean): string {
   if (!unitColumn || !l.unitName) return l.name;
   const tail = ` (${l.unitName})`;
   return l.name.endsWith(tail) ? l.name.slice(0, -tail.length) : l.name;

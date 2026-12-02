@@ -117,8 +117,8 @@ async function sheetPdf(d: ReceiptData, size: PageSize): Promise<Blob> {
 
 /** The invoice as a PDF file in this size. */
 export async function invoicePdf(d: ReceiptData, size: InvoiceSize): Promise<File> {
-  const blob = size === "roll" ? await rollPdf(d) : await sheetPdf(d, size);
-  const name = `${d.sale ? `فاتورة ${d.sale.number}` : "مستند"}${d.shop?.name ? ` - ${d.shop.name}` : ""}.pdf`.replace(/[\\/:*?"<>|]/g, "-");
+  const blob = size === "roll" && !d.statement ? await rollPdf(d) : await sheetPdf(d, size === "roll" ? "A4" : size);
+  const name = `${d.statement ? `كشف حساب ${d.statement.customerName}` : d.sale ? `فاتورة ${d.sale.number}` : "مستند"}${d.shop?.name ? ` - ${d.shop.name}` : ""}.pdf`.replace(/[\\/:*?"<>|]/g, "-");
   return new File([blob], name, { type: "application/pdf" });
 }
 

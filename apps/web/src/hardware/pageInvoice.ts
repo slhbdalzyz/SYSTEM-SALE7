@@ -5,7 +5,7 @@
 // Anything else (a return, a debt payment, the shift report, a kitchen slip) prints the same lines
 // as the roll, centred on the page.
 import { METHOD_LABELS, ORDER_TYPE_LABELS, computeLine, computeTotals, formatMoney, formatQty, warrantyLabel, warrantyUntil, type InvoiceTemplate } from "@pos/shared";
-import type { ReceiptData } from "../pos/Receipt";
+import type { ReceiptData, StatementRow } from "../pos/Receipt";
 import { receiptRows } from "./receiptImage";
 import { invoiceLook, lineName, payState, qrLink, saleTitle, words } from "./invoiceParts";
 import { qrDataUrl } from "../invoiceLink";
@@ -118,6 +118,9 @@ function style(look: PageLook, d: ReceiptData) {
   .rows .pair { display: flex; justify-content: space-between; gap: 4mm; }
   .rows hr { border: 0; border-top: 1px dashed #000; margin: 2mm 0; }
   .page + .page { break-before: page; }
+  table.statement tr.sub td { padding-top: 0; }
+  table.lines { width: 100%; border-collapse: collapse; font-size: .85em; color: #333; }
+  table.lines td { padding: .4mm 2mm; border: 0 !important; background: none !important; }
   ${templateCss(r.template)}`;
 }
 
@@ -248,6 +251,65 @@ function salePage(d: ReceiptData) {
     <div class="foot">${esc(d.footer || r.footer || "شكراً لزيارتكم")}</div>`;
 }
 
+const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB");
+
+/** A customer's statement: the shop at the top, the customer, each row (with its items when asked), the balance. */
+function statementPage(d: ReceiptData) {
+  const st = d.statement!;
+  const r = invoiceLook(d);
+  const due = st.mode === "due";
+  const detailed = st.rows.some((x) => x.lines?.length);
+  const period = st.from || st.to ? `${st.from ? day(st.from) : "البداية"} ← ${st.to ? day(st.to) : day(new Date().toISOString())}` : null;
+  const meta = [
+    ["التاريخ", `<span class="num">${day(new Date().toISOString())}</span>`],
+    period ? ["الفترة", `<span class="num">${period}</span>`] : null,
+    ["الرصيد", `<span class="num">${formatMoney(st.balanceMinor)}</span>`],
+  ].filter(Boolean) as string[][];
+  const head = due
+    ? `<th class="n">التاريخ</th><th>البيان</th><th class="m">قيمة الفاتورة</th><th class="m">على الحساب</th><th class="m">الباقي</th>`
+    : `<th class="n">التاريخ</th><th>البيان</th><th class="m">مدين</th><th class="m">دائن</th><th class="m">الرصيد</th>`;
+  const lines = (x: StatementRow) => !x.lines?.length ? "" : `<tr class="sub"><td></td><td colspan="4"><table class="lines">${x.lines.map((l) =>
+    `<tr><td>${esc(lineName(l, true))}</td><td class="n"><span class="num">${qty(Math.abs(l.qtyMilli))}</span>${l.unitName ? ` ${esc(l.unitName)}` : ""}</td><td class="m num">${formatMoney(l.priceMinor, "")}</td><td class="m num">${formatMoney(Math.abs(l.totalMinor), "")}</td></tr>`).join("")}</table></td></tr>`;
+  const rows = [
+    !due && st.carriedMinor ? `<tr><td class="n"></td><td><b>رصيد سابق للفترة</b></td><td class="m"></td><td class="m"></td><td class="m num"><b>${formatMoney(st.carriedMinor, "")}</b></td></tr>` : "",
+    ...st.rows.map((x) => `<tr>
+      <td class="n num">${day(x.at)}</td>
+      <td>${esc(x.label)} ${x.ref ? `<span class="num">${esc(x.ref)}</span>` : ""}${x.note ? `<small>${esc(x.note)}</small>` : ""}</td>
+      ${due
+        ? `<td class="m num">${x.totalMinor !== undefined ? formatMoney(x.totalMinor, "") : ""}</td><td class="m num">${formatMoney(x.amountMinor, "")}</td><td class="m num"><b>${formatMoney(x.balanceMinor, "")}</b></td>`
+        : `<td class="m num">${x.amountMinor > 0 ? formatMoney(x.amountMinor, "") : ""}</td><td class="m num">${x.amountMinor < 0 ? formatMoney(-x.amountMinor, "") : ""}</td><td class="m num">${formatMoney(x.balanceMinor, "")}</td>`}
+    </tr>${lines(x)}`),
+  ].join("");
+  const debit = st.rows.reduce((a, x) => a + Math.max(0, x.amountMinor), 0);
+  const credit = st.rows.reduce((a, x) => a + Math.max(0, -x.amountMinor), 0);
+  const tr = (label: string, v: string, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num">${v}</td></tr>`;
+  const totals = due
+    ? [tr("عدد الفواتير", String(st.rows.length)), tr("المستحق عليه", formatMoney(st.balanceMinor), "grand")].join("")
+    : [st.carriedMinor ? tr("رصيد سابق", formatMoney(st.carriedMinor)) : "", tr("مجموع المدين", formatMoney(debit)), tr("مجموع الدائن", formatMoney(credit)), tr("الرصيد", formatMoney(st.balanceMinor), "grand")].join("");
+  const inWords = st.balanceMinor > 0 && r.amountInWords ? words(d, st.balanceMinor) : null;
+  const stamp = r.stamp ? `<img class="mark" src="${esc(r.stamp)}" alt="">` : "";
+  const signature = r.signature ? `<img class="mark" src="${esc(r.signature)}" alt="">` : "";
+  return `
+    <div class="head">${shopBlock(d)}
+      <div class="doc"><h2>${due ? "كشف الفواتير المستحقة" : "كشف حساب"}${detailed ? " مفصّل" : ""}</h2>
+        <table>${meta.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
+      </div>
+    </div>
+    <div class="parties"><div class="box"><small>العميل</small><b>${esc(st.customerName)}</b>${st.customerPhone ? `<div class="num">${esc(st.customerPhone)}</div>` : ""}</div></div>
+    <table class="items statement"><thead><tr>${head}</tr></thead><tbody>${rows || `<tr><td colspan="5" class="n">ما فيش حركات</td></tr>`}</tbody></table>
+    <div class="bottom">
+      <div class="notes">${bankBlock(d)}</div>
+      <table class="totals">${totals}</table>
+    </div>
+    ${inWords ? `<div class="words">${esc(inWords)}</div>` : ""}
+    <div class="sign">
+      <div>${stamp}<div class="line">ختم المحل</div></div>
+      <div>${signature}<div class="line">التوقيع</div></div>
+      <div><div class="line">توقيع العميل</div></div>
+    </div>
+    <div class="foot">${esc(r.footer || "شكراً لتعاملكم")}</div>`;
+}
+
 /** Anything that is not a sale: the roll's own lines, centred. */
 function rowsPage(d: ReceiptData) {
   return `<div class="rows">${receiptRows(d).map((r) => {
@@ -271,9 +333,9 @@ function rowsPage(d: ReceiptData) {
 export function pageHtml(d: ReceiptData, look: PageLook, copies = 1): string {
   const pages = Array.from({ length: Math.max(1, copies) }, (_, i) => {
     const doc = i ? { ...d, copy: true } : d;
-    return `<section class="page">${doc.sale && !doc.kitchen ? salePage(doc) : rowsPage(doc)}</section>`;
+    return `<section class="page">${doc.statement ? statementPage(doc) : doc.sale && !doc.kitchen ? salePage(doc) : rowsPage(doc)}</section>`;
   }).join("");
-  return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${esc(d.sale?.number ?? "طباعة")}</title><style>${style(look, d)}</style></head><body>${pages}</body></html>`;
+  return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${esc(d.statement ? `كشف حساب ${d.statement.customerName}` : d.sale?.number ?? "طباعة")}</title><style>${style(look, d)}</style></head><body>${pages}</body></html>`;
 }
 
 /** Prints on A4/A5 through the browser's print dialog, from a hidden frame (no pop-up to block). */
