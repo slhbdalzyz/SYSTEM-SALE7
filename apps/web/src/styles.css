@@ -1149,4 +1149,4 @@ html.app-dark .ticket.ready { background: #0f3324; }
 .car-card { border-inline-start: 4px solid #0d9488; }
 .car-card.due { border-inline-start-color: #dc2626; }
 .rate-cell { gap: 4px; flex-wrap: nowrap; }
-.rate-cell input { width: 70px; }
+.rate-cell input { width: 96px; }
