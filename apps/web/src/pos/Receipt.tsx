@@ -73,6 +73,8 @@ export interface StatementRow {
   lines?: StatementLine[];
 }
 export interface StatementDoc {
+  /** Whose statement: a customer's (he owes us) or a supplier's (we owe him). */
+  party?: "customer" | "supplier";
   customerName: string;
   customerPhone?: string | null;
   mode: "due" | "all";

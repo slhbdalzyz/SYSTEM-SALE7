@@ -513,6 +513,18 @@ describe("purchasing and suppliers", () => {
     expect((await call("POST", "/purchases", t, { storeId: store, supplierId: supplier, paidMinor: 999999, lines: [{ unitId: rice.bag, qtyMilli: 1000, unitCostMinor: 1 }] })).status).toBe(400);
   });
 
+  it("keeps the supplier's file: invoices owed or paid, items bought from them and at what cost", async () => {
+    const f = (await call("GET", `/suppliers/${supplier}/invoices`, t)).body;
+    expect(f.customer.balanceMinor).toBe(55000);
+    expect(f.invoices.map((i: { number: string; dueMinor: number; status: string }) => [i.number, i.dueMinor, i.status])).toEqual([["F-1001", 55000, "partial"]]);
+    const lines = (await call("GET", `/suppliers/${supplier}/invoice-lines?ids=${f.invoices[0].id}`, t)).body;
+    expect(lines[f.invoices[0].id][0]).toMatchObject({ name: "رز 1 كغ", unitName: "شوال 10", qtyMilli: 3000, priceMinor: 35000 });
+    const items = (await call("GET", `/suppliers/${supplier}/items?q=9990000000017`, t)).body;
+    expect(items[0]).toMatchObject({ productId: rice.id, times: 1, qtyMilli: 30000, unit: "كيس", lastPriceMinor: 35000, lastUnit: "شوال 10" });
+    const hist = (await call("GET", `/suppliers/${supplier}/items/${rice.id}`, t)).body;
+    expect(hist[0]).toMatchObject({ number: "F-1001", qtyMilli: 3000, priceMinor: 35000 });
+  });
+
   it("pays the supplier later and shows it on the statement", async () => {
     const pay = await call("POST", `/suppliers/${supplier}/payments`, t, { amountMinor: 55000, method: "transfer" });
     expect(pay.body.balanceMinor).toBe(0);

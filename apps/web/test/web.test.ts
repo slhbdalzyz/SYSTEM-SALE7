@@ -530,3 +530,14 @@ describe("the customer's statement on paper", async () => {
     for (const s of ["كشف حساب", "رصيد سابق للفترة", "مجموع الدائن", "3.000", "2.000"]) expect(html).toContain(s);
   });
 });
+
+describe("a supplier's statement on paper", async () => {
+  const { pageHtml } = await import("../src/hardware/pageInvoice");
+  it("says what we owe the supplier, with the supplier's own words", () => {
+    const html = pageHtml({ storeName: "النور", deviceName: "", cashierName: "", statement: { party: "supplier", customerName: "شركة الحبوب", mode: "due", balanceMinor: 55000, rows: [
+      { at: "2026-12-01T10:00:00Z", label: "فاتورة شراء", ref: "F-1001", totalMinor: 105000, amountMinor: 105000, balanceMinor: 55000 },
+    ] } }, { size: "A4", textScale: 1, marginMm: 0 });
+    for (const s of ["كشف فواتير التوريد المستحقة", "المورد", "شركة الحبوب", "F-1001", "المستحق له", "توقيع المورد"]) expect(html).toContain(s);
+    expect(html).not.toContain("توقيع العميل");
+  });
+});

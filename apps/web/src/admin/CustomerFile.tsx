@@ -7,6 +7,7 @@ import { Modal } from "../pos/dialogs";
 import type { ReceiptData, StatementDoc, StatementLine, StatementRow } from "../pos/Receipt";
 import type { Call } from "./Admin";
 import { InvoiceDetail } from "./Invoices";
+import { PurchaseDetail } from "./PurchaseDetail";
 import { partDetail, partName } from "../pos/settleText";
 import { SheetPreview } from "../hardware/SheetPreview";
 import { printPage, type PageSize } from "../hardware/pageInvoice";
@@ -35,51 +36,69 @@ export const STATUS: Record<FileInvoice["status"], { text: string; cls: string }
   return: { text: "مرتجع", cls: "" },
 };
 
+export type Party = "customer" | "supplier";
+/** The words that differ between a customer's file and a supplier's. */
+const WORDS = {
+  customer: { owes: "عليه", due: "المستحق عليه", none: "ما عليه حتى فاتورة مستحقة ✓", items: "🛒 الأصناف اللي خذاها", ask: "خذاه قبل؟", yes: "خذا", no: "ما خذاش", noneItems: "ما خذا حتى صنف لين توا", price: "آخر سعر", who: "العميل", from: "من عندك" },
+  supplier: { owes: "علينا له", due: "المستحق له", none: "ما عندهش علينا حتى فاتورة ✓", items: "📦 الأصناف اللي جبتها منه", ask: "جبته منه قبل؟", yes: "جبت", no: "ما جبتش", noneItems: "ما جبت منه حتى صنف لين توا", price: "آخر تكلفة", who: "المورد", from: "منه" },
+} as const;
+const base = (party: Party, id: string) => `/${party === "supplier" ? "suppliers" : "customers"}/${id}`;
+/** A supplier's statement rows, in the customer's shape. */
+function supplierEntries(rows: { at: string; type: string; ref_id: string | null; ref: string; amount_minor: number; balance_minor: number }[]): Entry[] {
+  const METHOD: Record<string, string> = { cash: "cash", bank: "transfer", cheque: "cheque", other: "other", transfer: "transfer" };
+  return rows.map((e) => ({
+    at: e.at, type: e.type === "invoice" ? "sale" : (e.type as Entry["type"]), ref: e.type === "payment" ? METHOD[e.ref] ?? e.ref : e.ref,
+    amount_minor: e.amount_minor, balance_minor: e.balance_minor, sale_id: e.type === "invoice" ? e.ref_id : null,
+  }));
+}
+
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB");
 const qty = (m: number) => formatQty(Math.abs(m), m % 1000 !== 0);
 const isoDay = (iso: string) => iso.slice(0, 10);
 
-export function CustomerFile({ call, customer, shop, onClose, tab: firstTab = "statement" }: {
-  call: Call; customer: CatalogCustomer; shop: { name: string; settings: ShopSettings } | null; onClose: () => void; tab?: "statement" | "invoices" | "items";
+export function CustomerFile({ call, customer, shop, onClose, tab: firstTab = "statement", party = "customer" }: {
+  call: Call; customer: CatalogCustomer; shop: { name: string; settings: ShopSettings } | null; onClose: () => void; tab?: "statement" | "invoices" | "items"; party?: Party;
 }) {
+  const w = WORDS[party];
   const [tab, setTab] = useState(firstTab);
   const [open, setOpen] = useState<string | null>(null);
   const [files, setFiles] = useState<Files | null>(null);
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    call<Files>(`/customers/${customer.id}/invoices`).then(setFiles).catch((e) => setError((e as Error).message));
-    call<{ entries: Entry[] }>(`/customers/${customer.id}/statement`).then((r) => setEntries(r.entries)).catch((e) => setError((e as Error).message));
-  }, [call, customer.id]);
+    call<Files>(`${base(party, customer.id)}/invoices`).then(setFiles).catch((e) => setError((e as Error).message));
+    call<{ entries: never[] }>(`${base(party, customer.id)}/statement`).then((r) => setEntries(party === "supplier" ? supplierEntries(r.entries) : r.entries)).catch((e) => setError((e as Error).message));
+  }, [call, customer.id, party]);
 
   // An invoice opens over the file; closing it comes back to where you were.
-  if (open) return <InvoiceDetail call={call} id={open} onClose={() => setOpen(null)} onOpen={setOpen} />;
+  if (open) return party === "supplier" ? <PurchaseDetail call={call} id={open} onClose={() => setOpen(null)} /> : <InvoiceDetail call={call} id={open} onClose={() => setOpen(null)} onOpen={setOpen} />;
   const c = files?.customer ?? customer;
   return (
     <Modal title={`📒 ${c.name}`} onClose={onClose} wide>
       <div className="row file-head">
         {c.phone && <span className="num muted">{c.phone}</span>}
-        <span>عليه: <b className={`num ${c.balanceMinor > 0 ? "danger-text" : ""}`}>{formatMoney(c.balanceMinor)}</b></span>
+        <span>{w.owes}: <b className={`num ${c.balanceMinor > 0 ? "danger-text" : ""}`}>{formatMoney(c.balanceMinor)}</b></span>
         <span className="spacer" />
         <div className="tabs">
           <button className={tab === "statement" ? "active" : ""} onClick={() => setTab("statement")}>🧾 كشف الحساب</button>
           <button className={tab === "invoices" ? "active" : ""} onClick={() => setTab("invoices")}>📂 الفواتير</button>
-          <button className={tab === "items" ? "active" : ""} onClick={() => setTab("items")}>🛒 الأصناف اللي خذاها</button>
+          <button className={tab === "items" ? "active" : ""} onClick={() => setTab("items")}>{w.items}</button>
         </div>
       </div>
       {error && <div className="error">{error}</div>}
-      {tab === "statement" && (files && entries ? <Statement call={call} customer={c} shop={shop} files={files} entries={entries} onOpen={setOpen} /> : <div className="muted">جاري التحميل…</div>)}
-      {tab === "invoices" && (files ? <InvoicesTab files={files} onOpen={setOpen} /> : <div className="muted">جاري التحميل…</div>)}
-      {tab === "items" && <ItemsTab call={call} customerId={c.id} onOpen={setOpen} />}
+      {tab === "statement" && (files && entries ? <Statement call={call} customer={c} shop={shop} files={files} entries={entries} onOpen={setOpen} party={party} /> : <div className="muted">جاري التحميل…</div>)}
+      {tab === "invoices" && (files ? <InvoicesTab files={files} onOpen={setOpen} party={party} /> : <div className="muted">جاري التحميل…</div>)}
+      {tab === "items" && <ItemsTab call={call} customerId={c.id} onOpen={setOpen} party={party} />}
     </Modal>
   );
 }
 
 // ── The statement ───────────────────────────────────────────────────────────────
 
-function Statement({ call, customer, shop, files, entries, onOpen }: {
-  call: Call; customer: CatalogCustomer; shop: { name: string; settings: ShopSettings } | null; files: Files; entries: Entry[]; onOpen: (id: string) => void;
+function Statement({ call, customer, shop, files, entries, onOpen, party }: {
+  call: Call; customer: CatalogCustomer; shop: { name: string; settings: ShopSettings } | null; files: Files; entries: Entry[]; onOpen: (id: string) => void; party: Party;
 }) {
+  const w = WORDS[party];
   const [mode, setMode] = useState<"due" | "all">(customer.balanceMinor > 0 ? "due" : "all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -105,7 +124,7 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
     if (!detail) return;
     const need = saleIds.filter((id) => !lines[id]);
     if (!need.length) return;
-    void call<Record<string, StatementLine[]>>(`/customers/${customer.id}/invoice-lines?ids=${need.join(",")}`).then((r) => setLines((l) => ({ ...l, ...Object.fromEntries(need.map((id) => [id, r[id] ?? []])) })));
+    void call<Record<string, StatementLine[]>>(`${base(party, customer.id)}/invoice-lines?ids=${need.join(",")}`).then((r) => setLines((l) => ({ ...l, ...Object.fromEntries(need.map((id) => [id, r[id] ?? []])) })));
   }, [detail, saleIds.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const doc: StatementDoc = useMemo(() => {
@@ -113,13 +132,13 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
     if (mode === "due") {
       const rows: StatementRow[] = [
         ...(files.opening && files.opening.dueMinor > 0 ? [{ at: files.opening.at, label: "رصيد سابق", amountMinor: files.opening.amountMinor, balanceMinor: files.opening.dueMinor }] : []),
-        ...dueList.map((i) => ({ at: i.at, label: "فاتورة", ref: i.number, totalMinor: i.totalMinor, amountMinor: i.creditMinor, balanceMinor: i.dueMinor, lines: withLines(i.id) })),
+        ...dueList.map((i) => ({ at: i.at, label: party === "supplier" ? "فاتورة شراء" : "فاتورة", ref: i.number, totalMinor: i.totalMinor, amountMinor: i.creditMinor, balanceMinor: i.dueMinor, lines: withLines(i.id) })),
       ];
-      return { customerName: customer.name, customerPhone: customer.phone, mode, rows, balanceMinor: customer.balanceMinor };
+      return { party, customerName: customer.name, customerPhone: customer.phone, mode, rows, balanceMinor: customer.balanceMinor };
     }
     const rows: StatementRow[] = shown.map((e) => ({
       at: e.at,
-      label: TYPE[e.type],
+      label: party === "supplier" && e.type === "sale" ? "فاتورة شراء" : TYPE[e.type],
       ref: e.type === "payment" ? partName({ method: e.ref, label: e.label }) : e.ref || null,
       note: e.type === "payment" ? [partDetail(e), e.note].filter(Boolean).join(" · ") || null : null,
       amountMinor: e.amount_minor,
@@ -127,8 +146,8 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
       lines: withLines(e.sale_id),
     }));
     const end = rows.length ? rows[rows.length - 1].balanceMinor : carried;
-    return { customerName: customer.name, customerPhone: customer.phone, mode, from: from || null, to: to || null, carriedMinor: carried, rows, balanceMinor: to ? end : customer.balanceMinor };
-  }, [mode, files, dueList, shown, carried, detail, lines, customer, from, to]);
+    return { party, customerName: customer.name, customerPhone: customer.phone, mode, from: from || null, to: to || null, carriedMinor: carried, rows, balanceMinor: to ? end : customer.balanceMinor };
+  }, [mode, files, dueList, shown, carried, detail, lines, customer, from, to, party]);
 
   const paper: ReceiptData = useMemo(() => ({ storeName: shop?.name ?? "", deviceName: "", cashierName: "", shop, statement: doc }), [shop, doc]);
   const waiting = detail && saleIds.some((id) => !lines[id]);
@@ -143,7 +162,7 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
       const r = await shareFile(file, text);
       if (r === "saved") {
         window.open(waLink(customer.phone, text), "_blank", "noopener");
-        setNote(`✓ الملف «${file.name}» اتحفظ في التنزيلات. اسحبه لمحادثة العميل في الواتساب.`);
+        setNote(`✓ الملف «${file.name}» اتحفظ في التنزيلات. اسحبه لمحادثة ${w.who} في الواتساب.`);
       }
     } catch (e) {
       setNote(`ما قدرناش نجهز الملف: ${(e as Error).message}`);
@@ -173,7 +192,7 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
           <table className="file-table">
             <thead>{mode === "due"
               ? <tr><th>التاريخ</th><th>البيان</th><th>قيمة الفاتورة</th><th>على الحساب</th><th>الباقي</th></tr>
-              : <tr><th>التاريخ</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th></tr>}
+              : <tr><th>التاريخ</th><th>البيان</th><th>{party === "supplier" ? "فواتير" : "مدين"}</th><th>{party === "supplier" ? "تسديدات" : "دائن"}</th><th>الرصيد</th></tr>}
             </thead>
             <tbody>
               {mode === "all" && carried !== 0 && <tr><td /><td><b>رصيد سابق للفترة</b></td><td /><td /><td className="num"><b>{formatMoney(carried)}</b></td></tr>}
@@ -197,9 +216,9 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
               })}
             </tbody>
           </table>
-          {doc.rows.length === 0 && <div className="muted" style={{ padding: 10 }}>{mode === "due" ? "ما عليه حتى فاتورة مستحقة ✓" : "ما فيش حركات في الفترة هذي"}</div>}
+          {doc.rows.length === 0 && <div className="muted" style={{ padding: 10 }}>{mode === "due" ? w.none : "ما فيش حركات في الفترة هذي"}</div>}
         </div>
-        <div className="row"><b>{mode === "due" ? "المستحق عليه" : "الرصيد"}</b><span className="spacer" /><b className="num">{formatMoney(doc.balanceMinor)}</b></div>
+        <div className="row"><b>{mode === "due" ? w.due : "الرصيد"}</b><span className="spacer" /><b className="num">{formatMoney(doc.balanceMinor)}</b></div>
         <div className="row wrap">
           <div className="seg" role="group" aria-label="مقاس الكشف">
             {(["A4", "A5"] as const).map((z) => <button key={z} type="button" className={size === z ? "active" : ""} onClick={() => setSize(z)}>{z}</button>)}
@@ -221,7 +240,8 @@ function Statement({ call, customer, shop, files, entries, onOpen }: {
 
 // ── Every invoice: due or paid ──────────────────────────────────────────────────
 
-function InvoicesTab({ files, onOpen }: { files: Files; onOpen: (id: string) => void }) {
+function InvoicesTab({ files, onOpen, party }: { files: Files; onOpen: (id: string) => void; party: Party }) {
+  const w = WORDS[party];
   const [view, setView] = useState<"due" | "paid" | "all">(files.invoices.some((i) => i.dueMinor > 0) ? "due" : "paid");
   const [q, setQ] = useState("");
   const due = files.invoices.filter((i) => i.dueMinor > 0);
@@ -260,7 +280,7 @@ function InvoicesTab({ files, onOpen }: { files: Files; onOpen: (id: string) => 
             ))}
           </tbody>
         </table>
-        {list.length === 0 && <div className="muted" style={{ padding: 10 }}>{q ? "ما فيش فاتورة تطابق البحث" : view === "due" ? "ما عليه حتى فاتورة مستحقة ✓" : "ما فيش فواتير"}</div>}
+        {list.length === 0 && <div className="muted" style={{ padding: 10 }}>{q ? "ما فيش فاتورة تطابق البحث" : view === "due" ? w.none : "ما فيش فواتير"}</div>}
       </div>
       <span className="muted small">التسديدات تنحسب على أقدم دين أول، فالفواتير الجديدة هي اللي تبقى مستحقة.</span>
     </div>
@@ -270,7 +290,8 @@ function InvoicesTab({ files, onOpen }: { files: Files; onOpen: (id: string) => 
 // ── Every item bought ───────────────────────────────────────────────────────────
 
 /** The items a customer bought, with a search ("did he take this before?") and each time he took one. */
-export function ItemsTab({ call, customerId, onOpen, autoFocus }: { call: Call; customerId: string; onOpen?: (id: string) => void; autoFocus?: boolean }) {
+export function ItemsTab({ call, customerId, onOpen, autoFocus, party = "customer" }: { call: Call; customerId: string; onOpen?: (id: string) => void; autoFocus?: boolean; party?: Party }) {
+  const w = WORDS[party];
   const [q, setQ] = useState("");
   const [items, setItems] = useState<BoughtItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -278,7 +299,7 @@ export function ItemsTab({ call, customerId, onOpen, autoFocus }: { call: Call; 
   const [history, setHistory] = useState<Record<string, ItemBuy[]>>({});
   useEffect(() => {
     const t = setTimeout(() => {
-      call<BoughtItem[]>(`/customers/${customerId}/items${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`).then((r) => {
+      call<BoughtItem[]>(`${base(party, customerId)}/items${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`).then((r) => {
         setItems(r);
         setError(null);
         // One match: show each time straight away.
@@ -286,24 +307,24 @@ export function ItemsTab({ call, customerId, onOpen, autoFocus }: { call: Call; 
       }).catch((e) => setError((e as Error).message));
     }, q ? 250 : 0);
     return () => clearTimeout(t);
-  }, [call, customerId, q]);
+  }, [call, customerId, q, party]);
   useEffect(() => {
     if (!openItem || history[openItem]) return;
-    void call<ItemBuy[]>(`/customers/${customerId}/items/${openItem}`).then((r) => setHistory((h) => ({ ...h, [openItem]: r })));
+    void call<ItemBuy[]>(`${base(party, customerId)}/items/${openItem}`).then((r) => setHistory((h) => ({ ...h, [openItem]: r })));
   }, [call, customerId, openItem]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="stack">
-      <input placeholder="🔎 اكتب اسم الصنف أو امسح الباركود: خذاه قبل؟" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={autoFocus} />
+      <input placeholder={`🔎 اكتب اسم الصنف أو امسح الباركود: ${w.ask}`} value={q} onChange={(e) => setQ(e.target.value)} autoFocus={autoFocus} />
       {error && <div className="error">{error}</div>}
       {items && q.trim() && (
         <div className={items.length ? "notice ok-notice" : "notice"}>
-          {items.length ? `✓ خذا ${items.length === 1 ? `«${items[0].name}» ${items[0].times} مرة، آخرها ${day(items[0].lastAt)}` : `${items.length} أصناف تطابق «${q.trim()}»`}` : `✗ ما خذاش «${q.trim()}» من عندك قبل`}
+          {items.length ? `✓ ${w.yes} ${items.length === 1 ? `«${items[0].name}» ${items[0].times} مرة، آخرها ${day(items[0].lastAt)}` : `${items.length} أصناف تطابق «${q.trim()}»`}` : `✗ ${w.no} «${q.trim()}» ${w.from} قبل`}
         </div>
       )}
       <div className="table-wrap">
         <table className="file-table">
-          <thead><tr><th>الصنف</th><th>كم مرة</th><th>الكمية كلها</th><th>آخر سعر</th><th>أول مرة</th><th>آخر مرة</th></tr></thead>
+          <thead><tr><th>الصنف</th><th>كم مرة</th><th>الكمية كلها</th><th>{w.price}</th><th>أول مرة</th><th>آخر مرة</th></tr></thead>
           <tbody>
             {(items ?? []).map((it) => [
               <tr key={it.productId} className="clickable" onClick={() => setOpenItem(openItem === it.productId ? null : it.productId)}>
@@ -331,7 +352,7 @@ export function ItemsTab({ call, customerId, onOpen, autoFocus }: { call: Call; 
             ])}
           </tbody>
         </table>
-        {items && items.length === 0 && !q && <div className="muted" style={{ padding: 10 }}>ما خذا حتى صنف لين توا</div>}
+        {items && items.length === 0 && !q && <div className="muted" style={{ padding: 10 }}>{w.noneItems}</div>}
       </div>
     </div>
   );
