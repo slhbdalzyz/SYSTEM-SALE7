@@ -59,7 +59,7 @@ export async function authRoutes(app: FastifyInstance) {
         `INSERT INTO users (tenant_id, name, email, password_hash, role) VALUES ($1,$2,$3,$4,'owner') RETURNING id`,
         [tid, b.ownerName, email, hash],
       );
-      const departments = { clothing: "pos_clothing_departments", pharmacy: "pos_pharmacy_departments", butcher: "pos_butcher_departments", restaurant: "pos_restaurant_departments", electronics: "pos_electronics_departments", building: "pos_building_departments", auto_parts: "pos_auto_parts_departments", wholesale: "pos_wholesale_departments", stationery: "pos_stationery_departments", perfume: "pos_perfume_departments", bakery: "pos_bakery_departments", furniture: "pos_furniture_departments" }[b.businessType as string] ?? "pos_default_departments";
+      const departments = { clothing: "pos_clothing_departments", pharmacy: "pos_pharmacy_departments", butcher: "pos_butcher_departments", restaurant: "pos_restaurant_departments", electronics: "pos_electronics_departments", building: "pos_building_departments", auto_parts: "pos_auto_parts_departments", wholesale: "pos_wholesale_departments", stationery: "pos_stationery_departments", perfume: "pos_perfume_departments", bakery: "pos_bakery_departments", furniture: "pos_furniture_departments", oils: "pos_oils_departments" }[b.businessType as string] ?? "pos_default_departments";
       await tx.query(`SELECT ${departments}($1)`, [tid]);
       await audit(tx, { tenantId: tid, userId: u.rows[0].id, action: "tenant.register" });
       return { tid, sid: s.rows[0].id as string, uid: u.rows[0].id as string };

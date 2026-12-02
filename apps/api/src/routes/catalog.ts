@@ -16,12 +16,12 @@ export async function loadProducts(q: Db | Tx, tenantId: string, opts: { since?:
     where.push(`p.id = ANY($${args.length})`);
   }
   const r = await q.query(
-    `SELECT p.id, p.name, p.sku, p.category_id, p.is_weighted, p.scale_code, p.tax_bp, p.cost_minor, p.min_stock_milli, p.active, p.track_expiry, p.quick, p.group_id, p.attrs, p.generic_name, p.rx, p.serialized, p.warranty_months, p.part_number, p.fits, p.location, p.is_service, p.updated_at,
+    `SELECT p.id, p.name, p.sku, p.category_id, p.is_weighted, p.scale_code, p.tax_bp, p.cost_minor, p.min_stock_milli, p.active, p.track_expiry, p.quick, p.group_id, p.attrs, p.generic_name, p.rx, p.serialized, p.warranty_months, p.part_number, p.fits, p.location, p.is_service, p.loose_mode, p.updated_at,
        CASE WHEN p.serialized THEN COALESCE((SELECT json_agg(ps.serial ORDER BY ps.created_at) FROM product_serials ps WHERE ps.product_id = p.id AND ps.status = 'in_stock'), '[]'::json) END AS serials,
        COALESCE(json_agg(json_build_object(
          'id', u.id, 'name', u.name, 'factorMilli', u.factor_milli, 'priceMinor', u.price_minor, 'isBase', u.is_base,
          'barcodes', COALESCE((SELECT json_agg(b.code ORDER BY b.code) FROM barcodes b WHERE b.unit_id = u.id), '[]'::json),
-         'tierPrices', (SELECT json_object_agg(t.tier, t.price_minor) FROM unit_prices t WHERE t.unit_id = u.id)
+         'tierPrices', (SELECT json_object_agg(t.tier, t.price_minor) FROM unit_prices t WHERE t.unit_id = u.id), 'pack', u.is_pack, 'loosePriceMinor', u.loose_price_minor
        ) ORDER BY u.is_base DESC, u.factor_milli) FILTER (WHERE u.id IS NOT NULL), '[]') AS units
      FROM products p LEFT JOIN product_units u ON u.product_id = p.id
      WHERE ${where.join(" AND ")}
@@ -50,9 +50,11 @@ export async function loadProducts(q: Db | Tx, tenantId: string, opts: { since?:
     ...(p.fits ? { fits: p.fits } : {}),
     ...(p.location ? { location: p.location } : {}),
     ...(p.is_service ? { isService: true } : {}),
+    ...(p.loose_mode ? { looseMode: p.loose_mode } : {}),
     updatedAt: p.updated_at.toISOString(),
-    units: p.units.map(({ tierPrices, ...u }: CatalogProduct["units"][number] & { tierPrices: Record<string, number> | null }) => ({
+    units: p.units.map(({ tierPrices, pack, loosePriceMinor, ...u }: CatalogProduct["units"][number] & { tierPrices: Record<string, number> | null }) => ({
       ...u, factorMilli: Number(u.factorMilli), priceMinor: Number(u.priceMinor),
+      ...(pack ? { pack: true, ...(loosePriceMinor != null ? { loosePriceMinor: Number(loosePriceMinor) } : {}) } : {}),
       ...(tierPrices ? { tierPrices: Object.fromEntries(Object.entries(tierPrices).map(([k, v]) => [k, Number(v)])) } : {}),
     })),
   }));

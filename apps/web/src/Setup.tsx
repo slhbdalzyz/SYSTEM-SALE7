@@ -29,6 +29,7 @@ export const TYPES: { id: string; icon: string; name: string; ready: boolean }[]
   { id: "electronics", icon: "📱", name: "هواتف وإلكترونيات", ready: true },
   { id: "building", icon: "🧱", name: "مواد بناء وكهرباء وسباكة", ready: true },
   { id: "auto_parts", icon: "🚗", name: "قطع غيار سيارات", ready: true },
+  { id: "oils", icon: "🛢️", name: "زيوت وتغيير زيت", ready: true },
   { id: "wholesale", icon: "📦", name: "جملة وتوزيع", ready: true },
   { id: "stationery", icon: "📚", name: "مكتبة وقرطاسية", ready: true },
   { id: "perfume", icon: "🌸", name: "عطور ومستحضرات تجميل", ready: true },

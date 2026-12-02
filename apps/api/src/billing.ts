@@ -95,7 +95,7 @@ export async function usage(q: Db | Tx, tid: string) {
   return (await q.query(
     `SELECT (SELECT count(*)::int FROM stores WHERE tenant_id = $1) AS stores,
             (SELECT count(*)::int FROM devices WHERE tenant_id = $1 AND active) AS devices,
-            (SELECT count(*)::int FROM users WHERE tenant_id = $1 AND active) AS users`,
+            (SELECT count(*)::int FROM users WHERE tenant_id = $1 AND active AND NOT (technician AND pin_hash IS NULL AND password_hash IS NULL)) AS users`,
     [tid],
   )).rows[0] as { stores: number; devices: number; users: number };
 }

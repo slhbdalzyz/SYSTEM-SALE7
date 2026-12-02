@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lineTechSchema, pourSchema, saleCarSchema } from "./oils";
 
 export const ROLES = ["owner", "manager", "accountant", "data_entry", "cashier"] as const;
 export type Role = (typeof ROLES)[number];
@@ -36,6 +37,10 @@ export const saleLineSchema = z.object({
   /** For the printed receipt only: the unit sold (piece, box, kg) and its barcode. */
   unitName: z.string().max(40).optional(),
   code: z.string().max(64).optional(),
+  /** Oils sold loose: the open containers it was poured from. */
+  pours: z.array(pourSchema).max(60).optional(),
+  /** A service: the technicians who did it and their parts of the share. */
+  techs: z.array(lineTechSchema).max(10).optional(),
 });
 
 export const paymentSchema = z.object({
@@ -75,6 +80,8 @@ export const saleInputSchema = z.object({
   project: z.string().trim().max(80).nullable().optional(),
   /** Goods to be taken to the customer. */
   delivery: z.object({ address: z.string().trim().min(2).max(200), phone: z.string().trim().max(30).optional(), note: z.string().trim().max(200).optional() }).nullable().optional(),
+  /** Oils shops: the car this bill is for (its card is made or updated from it). */
+  car: saleCarSchema.nullable().optional(),
 });
 export type SaleInput = z.infer<typeof saleInputSchema>;
 export type SaleLineInput = z.infer<typeof saleLineSchema>;
@@ -133,6 +140,9 @@ export interface CatalogUnit {
   isBase: boolean;
   barcodes: string[];
   tierPrices?: Partial<Record<"wholesale" | "contractor" | "workshop", number>>;
+  /** Oils: a sealed pack (gallon, bottle) of an oil also sold loose; its own loose price per litre in "pack" mode. */
+  pack?: boolean;
+  loosePriceMinor?: number | null;
 }
 
 export const offerInputSchema = z.object({
@@ -182,6 +192,8 @@ export interface CatalogProduct {
   fits?: string | null;
   location?: string | null;
   isService?: boolean;
+  /** Oils sold loose (the base unit is the litre): one fixed price per litre, or the price of the pack poured from. */
+  looseMode?: "fixed" | "pack";
   updatedAt: string;
   units: CatalogUnit[];
 }

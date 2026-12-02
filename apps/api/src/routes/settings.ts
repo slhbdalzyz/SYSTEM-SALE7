@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { MODULES, OTHER_METHODS, readShopSettings, shiftSettingsSchema, shopSettingsSchema, tillLayoutSchema, displayAdsSchema, structureSchema, normalizeStructure, STRUCTURES, type ModuleKey } from "@pos/shared";
+import { MODULES, OTHER_METHODS, oilSettingsSchema, readShopSettings, shiftSettingsSchema, shopSettingsSchema, tillLayoutSchema, displayAdsSchema, structureSchema, normalizeStructure, STRUCTURES, type ModuleKey } from "@pos/shared";
 import { audit } from "../db";
 import { HttpError, authenticate, platformGuard, requirePerm } from "../auth";
 
@@ -71,6 +71,17 @@ export async function settingsRoutes(app: FastifyInstance) {
     await app.db.query(`UPDATE tenants SET settings = $2 WHERE id = $1`, [req.user.tid, JSON.stringify(s)]);
     await audit(app.db, { tenantId: req.user.tid, userId: req.user.sub, action: "settings.update", entity: "tenant", entityId: req.user.tid, data: b });
     return { payMethods: s.payMethods, hiddenMethods: s.hiddenMethods };
+  });
+
+  /** Oils shops: change intervals, the labour service, reminders, loose labels («🛢 الزيوت»). */
+  app.patch("/settings/oils", { preHandler: requirePerm("settings") }, async (req) => {
+    const b = oilSettingsSchema.parse(req.body);
+    const t = (await app.db.query(`SELECT settings FROM tenants WHERE id = $1`, [req.user.tid])).rows[0];
+    const s = readShopSettings(t?.settings);
+    s.oils = b;
+    await app.db.query(`UPDATE tenants SET settings = $2 WHERE id = $1`, [req.user.tid, JSON.stringify(s)]);
+    await audit(app.db, { tenantId: req.user.tid, userId: req.user.sub, action: "settings.update", entity: "tenant", entityId: req.user.tid, data: { oils: b } });
+    return { oils: s.oils };
   });
 
   /** How shifts close («🧾 قفل الوردية»): each option on or off, saved on its own. */

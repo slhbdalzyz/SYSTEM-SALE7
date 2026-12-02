@@ -23,8 +23,8 @@ const EXPENSE_CATEGORY: Partial<Record<PayrollKind, string>> = {
   purchase: "رواتب - مشتريات الموظفين",
 };
 
-const ADD: PayrollKind[] = ["bonus", "return"];
-const SUB: PayrollKind[] = ["purchase", "advance", "late", "absence", "unpaid_leave", "deduction"];
+const ADD: PayrollKind[] = ["bonus", "return", "commission"];
+const SUB: PayrollKind[] = ["purchase", "advance", "late", "absence", "unpaid_leave", "deduction", "commission_back"];
 
 /** 'YYYY-MM' (or now, in the shop's time) as the first day of that month. */
 async function monthStart(db: Q, month?: string): Promise<string> {
@@ -144,7 +144,7 @@ export async function payrollRoutes(app: FastifyInstance) {
     const b = z.object({
       userId: z.string().uuid(),
       month: z.string().regex(monthRe).optional(),
-      kind: z.enum(Object.keys(PAYROLL_KINDS).filter((k) => k !== "purchase" && k !== "return") as [PayrollKind, ...PayrollKind[]]),
+      kind: z.enum(Object.keys(PAYROLL_KINDS).filter((k) => k !== "purchase" && k !== "return" && k !== "commission" && k !== "commission_back") as [PayrollKind, ...PayrollKind[]]),
       amountMinor: z.number().int().min(0).optional(),
       days: z.number().int().min(1).max(31).optional(),
       minutes: z.number().int().min(1).max(1440 * 31).optional(),
@@ -272,4 +272,19 @@ export async function payrollReturn(tx: Q, a: { tid: string; employeeId: string;
     const left = await tx.query(`UPDATE expenses SET amount_minor = amount_minor - $2 WHERE id = $1 AND amount_minor > $2 RETURNING id`, [e.expense_id, a.amountMinor]);
     if (!left.rowCount) await tx.query(`DELETE FROM expenses WHERE id = $1`, [e.expense_id]);
   }
+}
+
+/**
+ * A technician's share of the services on a bill (or its coming back on a return), on their month's
+ * sheet. Runs inside the sale's or the return's transaction; the sheet's payment pays it out.
+ */
+export async function payrollCommission(tx: Q, a: { tid: string; userId: string; saleId: string; number: string; amountMinor: number; createdAt: string; by: string; back?: boolean }) {
+  if (a.amountMinor <= 0) return;
+  const month = (await tx.query(`SELECT to_char(date_trunc('month', $1::timestamptz AT TIME ZONE '${TZ}'), 'YYYY-MM-DD') AS m, ($1::timestamptz AT TIME ZONE '${TZ}')::date::text AS d`, [a.createdAt])).rows[0];
+  await ensureMonth(tx, a.tid, a.userId, month.m);
+  await tx.query(
+    `INSERT INTO payroll_entries (tenant_id, user_id, month, kind, amount_minor, on_date, note, sale_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [a.tid, a.userId, month.m, a.back ? "commission_back" : "commission", a.amountMinor, month.d, `${a.back ? "مرتجع" : "فاتورة"} ${a.number}`, a.saleId, a.by],
+  );
 }

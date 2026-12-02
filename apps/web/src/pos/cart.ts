@@ -1,4 +1,4 @@
-import { applyOffers, computeLine, computeTotals, tierPrice, type CatalogProduct, type CatalogUnit, type CustomerTier, type Offer, type PriceTier, type SaleInput } from "@pos/shared";
+import { applyOffers, computeLine, computeTotals, tierPrice, type LineTech, type PourPart, type SaleCar, type CatalogProduct, type CatalogUnit, type CustomerTier, type Offer, type PriceTier, type SaleInput } from "@pos/shared";
 
 export interface CartLine {
   key: string;
@@ -37,6 +37,11 @@ export interface CartLine {
   noSerial?: boolean;
   /** A service: nothing from stock; the cashier can note what was done (the program, the device). */
   service?: boolean;
+  /** Oil poured loose: which open containers it comes from (a new pack opened when needed). */
+  pours?: PourPart[];
+  /** The technicians who did this service, and their parts of the share. */
+  techs?: LineTech[];
+  techNames?: string;
 }
 
 export function lineFor(product: CatalogProduct, unit: CatalogUnit, qtyMilli: number, tier: CustomerTier | null = null): CartLine {
@@ -90,8 +95,9 @@ export function repriceFor(lines: CartLine[], from: CustomerTier | null, to: Cus
 
 /** Adds a line, or raises the quantity of the same counted item already in the cart. */
 export function addLine(lines: CartLine[], line: CartLine): { lines: CartLine[]; key: string } {
-  if (!line.isWeighted) {
-    const same = lines.find((l) => l.unitId === line.unitId && l.priceMinor === line.priceMinor && l.discountMinor === 0 && !l.note && !line.note);
+  // Oil poured loose keeps its own containers: never merged into another line.
+  if (!line.isWeighted && !line.pours) {
+    const same = lines.find((l) => l.unitId === line.unitId && l.priceMinor === line.priceMinor && l.discountMinor === 0 && !l.note && !line.note && !l.pours && JSON.stringify(l.techs ?? null) === JSON.stringify(line.techs ?? null));
     if (same) {
       const serials = same.serialized || line.serialized ? [...new Set([...(same.serials ?? []), ...(line.serials ?? [])])] : undefined;
       return { lines: lines.map((l) => (l === same ? { ...l, qtyMilli: l.qtyMilli + line.qtyMilli, ...(serials ? { serials } : {}) } : l)), key: same.key };
@@ -150,6 +156,8 @@ export function toSaleInput(
       ...(l.warrantyMonths ? { warrantyMonths: l.warrantyMonths } : {}),
       ...(l.unitName ? { unitName: l.unitName } : {}),
       ...(l.code ? { code: l.code } : {}),
+      ...(l.pours?.length ? { pours: l.pours.map((p) => ({ containerId: p.containerId, qtyMilli: p.qtyMilli, ...(p.unitId ? { unitId: p.unitId } : {}), ...(p.opened ? { opened: true } : {}) })) } : {}),
+      ...(l.techs?.length && l.service ? { techs: l.techs } : {}),
     })),
     invoiceDiscountMinor: a.invoiceDiscountMinor,
     payments: a.payments,
@@ -161,6 +169,7 @@ export function toSaleInput(
     ...(a.deal?.quoteId ? { quoteId: a.deal.quoteId } : {}),
     ...(a.deal?.project ? { project: a.deal.project } : {}),
     ...(a.deal?.delivery ? { delivery: a.deal.delivery } : {}),
+    ...(a.deal?.car ? { car: a.deal.car } : {}),
   };
 }
 
@@ -170,4 +179,6 @@ export interface Deal {
   quoteNumber?: number | null;
   project?: string | null;
   delivery?: { address: string; phone?: string; note?: string } | null;
+  /** Oils shops: the car this bill is for. */
+  car?: SaleCar | null;
 }

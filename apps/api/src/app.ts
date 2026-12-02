@@ -13,6 +13,7 @@ import { salesRoutes } from "./routes/sales";
 import { shiftRoutes } from "./routes/shifts";
 import { loanRoutes } from "./routes/loans";
 import { insightRoutes } from "./routes/insights";
+import { oilRoutes } from "./routes/oils";
 import { stockRoutes } from "./routes/stock";
 import { reportRoutes } from "./routes/reports";
 import { customerRoutes } from "./routes/customers";
@@ -130,6 +131,7 @@ export async function buildApp(opts: AppOptions) {
   await app.register(shiftRoutes);
   await app.register(loanRoutes);
   await app.register(insightRoutes);
+  await app.register(oilRoutes);
   await app.register(stockRoutes);
   await app.register(reportRoutes);
   await app.register(customerRoutes);

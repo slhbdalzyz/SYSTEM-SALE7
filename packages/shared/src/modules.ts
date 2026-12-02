@@ -26,6 +26,9 @@ export const MODULES = [
   { key: "orders", group: "making", icon: "📝", label: "الطلبيات المسبقة", hint: "طلبية بعربون وموعد تسليم، ورسالة للزبون لما تجهز." },
   { key: "repairs", group: "making", icon: "🔧", label: "الصيانة", hint: "استلام أجهزة للصيانة بإيصال، متابعة حالتها، وتسليمها." },
   { key: "tables", group: "making", icon: "🍽️", label: "الطاولات والمطبخ", hint: "الطلب على طاولة أو سفري، شاشة المطبخ، وملاحظات على الأصناف." },
+  { key: "oils", group: "items", icon: "🛢️", label: "الزيوت فرط وعبوات", hint: "الزيت بالعبوة المقفولة أو بالفرط من عبوة مفتوحة، العبوات المفتوحة واللي باقي فيها، والفاقد." },
+  { key: "cars", group: "selling", icon: "🚗", label: "بطاقة السيارة وتذكير تغيير الزيت", hint: "كل سيارة برقم لوحتها: الزيت اللي ياخذه، العداد، آخر تغيير والجاي، وتذكير بالواتساب." },
+  { key: "technicians", group: "making", icon: "👨‍🔧", label: "الفنيين وحصصهم", hint: "مين دار الخدمة، حصته نسبة أو مبلغ من أجرة الخدمة، كشفه الشهري وصرف حصته مع الراتب." },
   { key: "butcher", group: "making", icon: "🔪", label: "أسعار اليوم والتقطيع", hint: "تغيير أسعار اللحوم والخضرة كل يوم، وتقطيع الذبيحة لأصناف." },
 ] as const satisfies readonly { key: string; group: ModuleGroup; icon: string; label: string; hint: string }[];
 
@@ -47,6 +50,7 @@ const STARTER: Record<string, ModuleKey[]> = {
   perfume: ["recipes", "kits", "orders", "expiry"],
   bakery: ["recipes", "orders", "delivery", "kits", "weighed", "expiry"],
   furniture: ["installments", "delivery", "quotes", "orders", "serials", "services", "recipes"],
+  oils: ["oils", "cars", "technicians", "services", "recipes", "kits", "location"],
   other: ["weighed", "expiry", "services", "quotes"],
 };
 

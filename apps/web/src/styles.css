@@ -1136,3 +1136,17 @@ html.app-dark .ticket.ready { background: #0f3324; }
 .ok-notice { background: #dcfce7; color: var(--ok); }
 @media (max-width: 900px) { .statement-grid { grid-template-columns: 1fr; } .statement-grid .receipt-preview { display: none; } }
 .cust-box .cust-bought { width: 100%; margin-top: 6px; }
+
+/* Oils shop: pour dialog, open containers, car card, technicians. */
+.pour { display: grid; gap: 10px; }
+.pour-list { display: grid; gap: 6px; }
+.pour-c { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; }
+.pour-c.picked { border-color: var(--accent, #0f766e); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #0f766e) 25%, transparent); }
+.pour-c .meter, .meter.inline { display: inline-block; vertical-align: middle; width: 90px; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.pour-c .meter i, .meter.inline i { display: block; height: 100%; background: #0d9488; border-radius: 999px; }
+.pour-plan { padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px dashed var(--line); font-size: .92rem; }
+.car-hit { display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: start; }
+.car-card { border-inline-start: 4px solid #0d9488; }
+.car-card.due { border-inline-start-color: #dc2626; }
+.rate-cell { gap: 4px; flex-wrap: nowrap; }
+.rate-cell input { width: 96px; }

@@ -3,7 +3,7 @@ import { PAYROLL_KINDS, ROLE_NAMES, formatMoney, type PayrollKind } from "@pos/s
 import { api } from "../api";
 
 export const KIND_ICON: Record<PayrollKind, string> = {
-  bonus: "🎁", return: "↩️", purchase: "🛒", advance: "💵", late: "⏰", absence: "🚫", unpaid_leave: "🌙", deduction: "⚠️", paid_leave: "🏖️", payment: "✅",
+  bonus: "🎁", return: "↩️", purchase: "🛒", advance: "💵", late: "⏰", absence: "🚫", unpaid_leave: "🌙", deduction: "⚠️", paid_leave: "🏖️", payment: "✅", commission: "👨‍🔧", commission_back: "↩️",
 };
 
 export interface PayEntry {
@@ -49,7 +49,9 @@ export function MyPay({ token }: { token: string | null }) {
   // What the month earned (salary, bonuses, less lateness, absence and penalties), and what of it
   // has already been had: goods taken on the salary, advances and payments.
   const goods = (d.byKind.purchase ?? 0) - (d.byKind.return ?? 0);
-  const penalties = d.deductionsMinor - (d.byKind.purchase ?? 0) - (d.byKind.advance ?? 0);
+  const penalties = d.deductionsMinor - (d.byKind.purchase ?? 0) - (d.byKind.advance ?? 0) - (d.byKind.commission_back ?? 0);
+  // Technicians: their share of the services they did this month, less what came back in returns.
+  const share = (d.byKind.commission ?? 0) - (d.byKind.commission_back ?? 0);
   const earned = d.remainingMinor + d.takenMinor;
   const used = earned > 0 ? Math.min(100, Math.round((d.takenMinor / earned) * 100)) : 0;
   return (
@@ -65,7 +67,7 @@ export function MyPay({ token }: { token: string | null }) {
         </select>
       </div>
 
-      {d.salaryMinor === 0 && d.entries.length === 0 ? (
+      {d.salaryMinor === 0 && d.entries.length === 0 && !d.byKind.commission ? (
         <div className="notice">ما فيش راتب مسجل لك لسه. صاحب المحل يحدده من صفحة الموظفين.</div>
       ) : (
         <>
@@ -81,6 +83,7 @@ export function MyPay({ token }: { token: string | null }) {
           <div className="kpis">
             <div className="kpi"><span className="muted">الراتب الأساسي</span><b className="num">{formatMoney(d.salaryMinor)}</b></div>
             <div className="kpi"><span className="muted">مكافآت وإضافات</span><b className="num ok">+{formatMoney(d.byKind.bonus ?? 0)}</b></div>
+            {(d.byKind.commission ?? 0) > 0 && <div className="kpi"><span className="muted">👨‍🔧 حصتك من الخدمات</span><b className="num ok">+{formatMoney(share)}</b></div>}
             <div className="kpi"><span className="muted">خصومات (تأخير، غياب، جزاءات)</span><b className="num bad">−{formatMoney(penalties)}</b></div>
             <div className="kpi"><span className="muted">مشترياتك من المحل</span><b className="num">{formatMoney(goods)}</b></div>
             <div className="kpi"><span className="muted">استلمت نقدا</span><b className="num">{formatMoney(d.paidMinor + (d.byKind.advance ?? 0))}</b><small className="muted">منها سلف {formatMoney(d.byKind.advance ?? 0)}</small></div>

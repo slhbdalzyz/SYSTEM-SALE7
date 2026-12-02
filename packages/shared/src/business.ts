@@ -3,7 +3,7 @@
  * shop the system is set up for.
  */
 
-export const BUSINESS_TYPES = ["grocery", "clothing", "pharmacy", "butcher", "restaurant", "electronics", "building", "auto_parts", "wholesale", "stationery", "perfume", "bakery", "furniture", "other"] as const;
+export const BUSINESS_TYPES = ["grocery", "clothing", "pharmacy", "butcher", "restaurant", "electronics", "building", "auto_parts", "wholesale", "stationery", "perfume", "bakery", "furniture", "oils", "other"] as const;
 export type BusinessType = (typeof BUSINESS_TYPES)[number];
 
 export const PRICE_TIERS = ["wholesale", "contractor", "workshop"] as const;
