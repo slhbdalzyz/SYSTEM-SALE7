@@ -33,6 +33,9 @@ export const saleLineSchema = z.object({
   serials: z.array(z.string().trim().min(3).max(40)).max(200).optional(),
   /** For the printed receipt only; the server takes the warranty from the item. */
   warrantyMonths: z.number().int().min(0).max(120).optional(),
+  /** For the printed receipt only: the unit sold (piece, box, kg) and its barcode. */
+  unitName: z.string().max(40).optional(),
+  code: z.string().max(64).optional(),
 });
 
 export const paymentSchema = z.object({

@@ -135,8 +135,10 @@ export async function invoiceRoutes(app: FastifyInstance) {
     )).rows[0];
     if (!s) throw new HttpError(404, "الفاتورة غير موجودة");
     const lines = (await app.db.query(
-      `SELECT l.id, l.product_id, l.unit_id, l.name, l.qty_milli, l.price_minor, l.discount_minor, l.tax_minor, l.total_minor, l.promo_minor, l.offer_id, o.name AS offer_name, p.tax_bp
-         FROM sale_lines l LEFT JOIN offers o ON o.id = l.offer_id LEFT JOIN products p ON p.id = l.product_id WHERE l.sale_id = $1 ORDER BY l.id`,
+      `SELECT l.id, l.product_id, l.unit_id, l.name, l.qty_milli, l.price_minor, l.discount_minor, l.tax_minor, l.total_minor, l.promo_minor, l.offer_id, o.name AS offer_name, p.tax_bp,
+              pu.name AS unit_name, (SELECT b.code FROM barcodes b WHERE b.unit_id = l.unit_id ORDER BY b.code LIMIT 1) AS code
+         FROM sale_lines l LEFT JOIN offers o ON o.id = l.offer_id LEFT JOIN products p ON p.id = l.product_id LEFT JOIN product_units pu ON pu.id = l.unit_id
+        WHERE l.sale_id = $1 ORDER BY l.id`,
       [id],
     )).rows;
     const payments = (await app.db.query(`SELECT method, label, amount_minor FROM payments WHERE sale_id = $1`, [id])).rows;

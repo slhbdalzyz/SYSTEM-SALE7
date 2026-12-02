@@ -459,3 +459,53 @@ describe("the cashier screen's frames", async () => {
     expect(readStructureCode("hello")).toBeNull();
   });
 });
+
+describe("the invoice: columns, unit, words, terms and pages", async () => {
+  const { receiptRows } = await import("../src/hardware/receiptImage");
+  const { pageHtml } = await import("../src/hardware/pageInvoice");
+  const { pageBreaks } = await import("../src/hardware/invoicePdf");
+  const { readShopSettings } = await import("@pos/shared");
+  const base = { storeName: "المحل", deviceName: "كاشير 1", cashierName: "أحمد" };
+  const sale = {
+    id: water.id, number: "P1-12", createdAt: "2026-10-24T10:00:00Z", invoiceDiscountMinor: 0, totalMinor: 15000,
+    lines: [{ productId: water.id, unitId: water.units[1].id, name: "مياه (شد 6)", unitName: "شد 6", code: "6191234500028", qtyMilli: 3000, priceMinor: 5000, discountMinor: 0, promoMinor: 0, taxBp: 0 }],
+    payments: [{ method: "cash" as const, amountMinor: 15000 }],
+  };
+
+  it("prints the 80 mm roll in columns, with the unit, the amount in words, the terms and the title", () => {
+    const settings = readShopSettings({ receipt: { title: "فاتورة مبيعات", terms: "الاسترجاع خلال 3 أيام" } });
+    const rows = receiptRows({ ...base, shop: { name: "النور", settings }, sale });
+    const t = JSON.stringify(rows);
+    expect(rows.some((r) => r.kind === "cols")).toBe(true);
+    for (const s of ["فاتورة مبيعات P1-12", "شد 6", "فقط", "خمسة عشر", "الاسترجاع خلال 3 أيام"]) expect(t).toContain(s);
+    // The unit has its own column: the name is not repeated with it.
+    expect(t).not.toContain("مياه (شد 6)");
+  });
+
+  it("leaves out what the shop switched off", () => {
+    const settings = readShopSettings({ receipt: { amountInWords: false, qr: false, columns: { unit: false } } });
+    const t = JSON.stringify(receiptRows({ ...base, shop: { name: "النور", settings }, sale }));
+    expect(t).not.toContain("فقط");
+    expect(t).not.toContain('"kind":"qr"');
+    expect(t).toContain("مياه (شد 6)");
+  });
+
+  it("draws the A4 page with the chosen template, colour, code column, stamp and terms", () => {
+    const settings = readShopSettings({ receipt: { template: "modern", color: "#1d4ed8", columns: { code: true }, stamp: "data:image/png;base64,AAAA", terms: "شروط المحل" } });
+    const html = pageHtml({ ...base, customerName: "محمد", shop: { name: "النور", settings }, sale }, { size: "A4", textScale: 1, marginMm: 0 });
+    for (const s of ["#1d4ed8", "6191234500028", "data:image/png;base64,AAAA", "شروط المحل", "محمد", "شد 6", "فقط"]) expect(html).toContain(s);
+  });
+
+  it("cuts a long invoice into pages only between rows", () => {
+    expect(pageBreaks([100, 200, 300], 250, 1000)).toEqual([]);
+    expect(pageBreaks([90, 180, 270, 360, 450], 500, 200)).toEqual([180, 360]);
+    // No row edge on the page: cut where it must.
+    expect(pageBreaks([], 500, 200)).toEqual([200, 400]);
+  });
+
+  it("sends the unit and the barcode with the sale for printing", () => {
+    const line = lineFor(water, water.units[1], 2000);
+    const input = toSaleInput({ id: water.id, number: "P1-1", shiftId: null, lines: [line], offers: [], invoiceDiscountMinor: 0, payments: [] });
+    expect(input.lines[0]).toMatchObject({ unitName: "شد 6", code: "6191234500028" });
+  });
+});

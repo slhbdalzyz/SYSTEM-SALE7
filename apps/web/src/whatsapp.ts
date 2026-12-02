@@ -1,13 +1,20 @@
-import { fillTemplate, formatMoney, readShopSettings, waLink, type ShopSettings } from "@pos/shared";
+import { fillTemplate, formatMoney, readShopSettings, waLink, type InvoiceSize, type ShopSettings } from "@pos/shared";
+import { invoiceLink } from "./invoiceLink";
 
 /** The address a customer opens to see an invoice: this app with ?r=<invoice id>. */
-export const receiptUrl = (saleId: string) => `${location.origin}${location.pathname}?r=${saleId}`;
+export const receiptUrl = (saleId: string, size: InvoiceSize = "roll") => invoiceLink(saleId, size);
+
+/** The invoice message, with the link in the size picked (no link when the invoice goes as a file). */
+export function invoiceText(o: { shopName: string; settings?: ShopSettings | null; saleId: string; number: string; totalMinor: number; size?: InvoiceSize; link?: boolean }) {
+  const s = o.settings ?? readShopSettings({});
+  // Sent as a file: the line that carries the link goes, the rest of the shop's wording stays.
+  const template = o.link === false ? s.whatsapp.invoiceMessage.split("\n").filter((l) => !l.includes("{link}")).join("\n") : s.whatsapp.invoiceMessage;
+  return fillTemplate(template, { shop: o.shopName, number: o.number, total: formatMoney(o.totalMinor), link: o.link === false ? "" : receiptUrl(o.saleId, o.size) });
+}
 
 /** Opens WhatsApp on the customer's chat with the invoice message ready to send. */
-export function sendInvoice(o: { shopName: string; settings?: ShopSettings | null; saleId: string; number: string; totalMinor: number; phone?: string | null }) {
-  const s = o.settings ?? readShopSettings({});
-  const text = fillTemplate(s.whatsapp.invoiceMessage, { shop: o.shopName, number: o.number, total: formatMoney(o.totalMinor), link: receiptUrl(o.saleId) });
-  window.open(waLink(o.phone, text), "_blank", "noopener");
+export function sendInvoice(o: { shopName: string; settings?: ShopSettings | null; saleId: string; number: string; totalMinor: number; phone?: string | null; size?: InvoiceSize }) {
+  window.open(waLink(o.phone, invoiceText(o)), "_blank", "noopener");
 }
 
 /** Opens WhatsApp with a reminder of what the customer owes. */

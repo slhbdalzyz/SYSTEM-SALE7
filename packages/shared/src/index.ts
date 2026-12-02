@@ -25,3 +25,4 @@ export * from "./business";
 export * from "./modules";
 export * from "./ai";
 export * from "./licensePlans";
+export * from "./words";

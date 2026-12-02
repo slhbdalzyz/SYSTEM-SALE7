@@ -1,6 +1,7 @@
 import type { SaleInput, ShopSettings } from "@pos/shared";
 import type { KitchenLine, OrderType } from "@pos/shared";
 import { receiptRows } from "../hardware/receiptImage";
+import { qrDataUrl } from "../invoiceLink";
 import type { ReturnDone } from "./ReturnDialog";
 import type { ShiftReport } from "./shiftReport";
 
@@ -68,6 +69,15 @@ export function Receipt({ data, preview }: { data: ReceiptData | null; preview?:
       {receiptRows(data).map((r, i) => {
         if (r.kind === "image") return <div key={i} style={{ textAlign: "center" }}><img src={r.src} alt="" style={{ maxWidth: "50%", maxHeight: 60 }} /></div>;
         if (r.kind === "rule") return <hr key={i} />;
+        if (r.kind === "qr") return <div key={i} style={{ textAlign: "center" }}><img src={qrDataUrl(r.text)} alt="" style={{ width: "38%", maxWidth: 130 }} /></div>;
+        if (r.kind === "cols") {
+          return (
+            <div key={i} className={`r-cols${r.head ? " head" : ""}`}>
+              <span>{r.cells[0]}{r.sub?.map((x, k) => <small key={k}>{x}</small>)}</span>
+              {r.cells.slice(1).map((c, k) => <span key={k} className="num">{c}</span>)}
+            </div>
+          );
+        }
         if (r.kind === "space") return <div key={i} style={{ height: r.h / 3 }} />;
         if (r.kind === "center") return <div key={i} style={{ textAlign: "center", fontWeight: r.bold ? 700 : 400, fontSize: r.size ? `${Math.round(r.size / 2)}px` : undefined }}>{r.text}</div>;
         if (r.kind === "pair") {

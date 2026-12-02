@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReceiptData } from "../pos/Receipt";
 import { Modal } from "../pos/dialogs";
-import { pageHtml } from "./pageInvoice";
+import { SheetPreview } from "./SheetPreview";
 import { listScalePorts, loadScaleSettings, readScaleWeight, saveScaleSettings, webSerialSupported, type ScaleSettings } from "../scale";
 import { isDesktopApp, listSystemPrinters, loadKitchenPrinter, loadPrinterSettings, openDrawer, paperDots, printReceipt, receiptBitmap, saveKitchenPrinter, savePrinterSettings, serialSupported, type KitchenPrinterSettings, type PrinterMode, type PrinterSettings } from "./printer";
 
@@ -278,19 +278,10 @@ function PaperPreview({ s, sample }: { s: PrinterSettings; sample: ReceiptData }
 /** An A4/A5 page drawn small, from the very document that will be printed. */
 function PagePreview({ s, sample }: { s: PrinterSettings; sample: ReceiptData }) {
   const size = s.sheet === "A5" ? "A5" : "A4";
-  const [wMm, hMm] = size === "A5" ? [148, 210] : [210, 297];
-  const html = useMemo(() => pageHtml(sample, { size, textScale: s.textScale, marginMm: s.marginMm }), [sample, size, s.textScale, s.marginMm]);
-  // Shown 260 px wide; the frame is laid out at the page's real width (96 px to the inch) and scaled down.
-  const pageW = Math.round((wMm / 25.4) * 96);
-  const pageH = Math.round((hMm / 25.4) * 96);
-  const k = 260 / pageW;
-  const pad = Math.round((((size === "A5" ? 7 : 10) + (s.marginMm || 0)) / 25.4) * 96);
   return (
     <div className="paper-preview" aria-label="معاينة الصفحة">
       <small className="muted">معاينة · ورق {size}</small>
-      <div className="page-preview" style={{ width: 260, height: Math.round(pageH * k) }}>
-        <iframe title="معاينة" srcDoc={html} style={{ width: pageW, height: pageH, padding: pad, transform: `scale(${k})` }} tabIndex={-1} />
-      </div>
+      <SheetPreview data={sample} size={size} width={260} textScale={s.textScale} marginMm={s.marginMm} />
     </div>
   );
 }

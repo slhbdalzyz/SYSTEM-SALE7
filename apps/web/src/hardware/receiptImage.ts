@@ -4,17 +4,23 @@ import { METHOD_LABELS, ORDER_TYPE_LABELS, computeLine, computeTotals, formatMon
 import type { ReceiptData } from "../pos/Receipt";
 import { loanLines } from "../pos/shiftReport";
 import { partDetail, partName } from "../pos/settleText";
+import { invoiceLook, lineName, qrLink, saleTitle, words } from "./invoiceParts";
+import { qrMatrix } from "../invoiceLink";
 
 export type Row =
   | { kind: "image"; src: string }
   | { kind: "center"; text: string; size?: number; bold?: boolean }
   | { kind: "pair"; right: string; left: string; size?: number; bold?: boolean }
   | { kind: "item"; name: string; detail: string; amount: string }
+  /** An items-table row: the name, the quantity, the price, the total; small lines under the name. */
+  | { kind: "cols"; cells: [string, string, string, string]; head?: boolean; sub?: string[] }
+  | { kind: "qr"; text: string }
   | { kind: "rule" }
   | { kind: "space"; h: number };
 
 const METHOD = METHOD_LABELS;
-const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" });
+// No comma: in a right-to-left line it would jump to the other side of the time.
+const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" }).replace(",", "");
 
 export function receiptRows(d: ReceiptData): Row[] {
   const shop = d.shop;
@@ -175,26 +181,44 @@ export function receiptRows(d: ReceiptData): Row[] {
   const t = computeTotals(s.lines, s.invoiceDiscountMinor);
   // Offer savings get their own line; "الخصم" is only what the cashier took off.
   const promo = s.lines.reduce((a, l) => a + (l.promoMinor ?? 0), 0);
+  const look = invoiceLook(d);
+  const col = look.columns;
+  const unitCol = col.unit && s.lines.some((l) => l.unitName);
+  const inWords = words(d, t.total);
+  const qr = qrLink(d);
   return [
-    ...head(`فاتورة ${s.number}`, s.createdAt),
+    ...head(`${saleTitle(d, "فاتورة")} ${s.number}`, s.createdAt),
     ...(d.customerName ? [{ kind: "pair", right: "العميل", left: d.customerName } as Row, { kind: "rule" } as Row] : []),
     ...(d.employeeName ? [{ kind: "pair", right: "على راتب", left: d.employeeName } as Row, { kind: "rule" } as Row] : []),
     ...(s.orderType ? [{ kind: "pair", right: ORDER_TYPE_LABELS[s.orderType], left: s.tableName ?? "", bold: true } as Row, { kind: "rule" } as Row] : []),
-    ...s.lines.flatMap((l): Row[] => [{
-      kind: "item",
-      name: l.note ? `${l.name} («${l.note}»)` : l.name,
-      detail: `${formatQty(l.qtyMilli, l.qtyMilli % 1000 !== 0)} × ${formatMoney(l.priceMinor, "")}${l.discountMinor ? ` (خصم ${formatMoney(l.discountMinor, "")})` : ""}${l.promoMinor ? ` (${l.offerName ?? "عرض"} −${formatMoney(l.promoMinor, "")})` : ""}`,
-      amount: formatMoney(computeLine(l).total, ""),
-    },
-    // Phones: the number of each one sold, and until when it is under warranty.
-    ...(l.serials ?? []).map((sn): Row => ({ kind: "pair", right: "IMEI / S.N", left: sn })),
-    ...(l.warrantyMonths ? [{ kind: "pair", right: warrantyLabel(l.warrantyMonths), left: `حتى ${(warrantyUntil(s.createdAt, l.warrantyMonths) ?? "").split("-").reverse().join("/")}` } as Row] : []),
-    ]),
+    { kind: "cols", head: true, cells: ["الصنف", "الكمية", "السعر", "الإجمالي"] },
     { kind: "rule" },
+    ...s.lines.flatMap((l, i): Row[] => {
+      const c = computeLine(l);
+      const q = formatQty(l.qtyMilli, l.qtyMilli % 1000 !== 0);
+      return [{
+        kind: "cols",
+        cells: [`${col.lineNo ? `${i + 1}. ` : ""}${lineName(l, unitCol)}`, unitCol && l.unitName ? `${q} ${l.unitName}` : q, formatMoney(l.priceMinor, ""), formatMoney(c.total, "")],
+        sub: [
+          ...(l.note ? [`«${l.note}»`] : []),
+          ...(col.code && l.code ? [`الكود ${l.code}`] : []),
+          ...(l.discountMinor ? [`خصم ${formatMoney(l.discountMinor, "")}`] : []),
+          ...(l.promoMinor ? [`${l.offerName ?? "عرض"} −${formatMoney(l.promoMinor, "")}`] : []),
+          ...(col.tax && c.tax ? [`منها ضريبة ${formatMoney(c.tax, "")}`] : []),
+        ],
+      },
+      // Phones: the number of each one sold, and until when it is under warranty.
+      ...(l.serials ?? []).map((sn): Row => ({ kind: "pair", right: "IMEI / S.N", left: sn })),
+      ...(l.warrantyMonths ? [{ kind: "pair", right: warrantyLabel(l.warrantyMonths), left: `حتى ${(warrantyUntil(s.createdAt, l.warrantyMonths) ?? "").split("-").reverse().join("/")}` } as Row] : []),
+      ];
+    }),
+    { kind: "rule" },
+    ...(t.discount > 0 ? [{ kind: "pair", right: "المجموع", left: formatMoney(t.subtotal) } as Row] : []),
     ...(t.discount - promo > 0 ? [{ kind: "pair", right: "الخصم", left: formatMoney(t.discount - promo) } as Row] : []),
     ...(r?.showSavings !== false && promo > 0 ? [{ kind: "pair", right: "وفّرت من العروض", left: formatMoney(promo) } as Row] : []),
     ...(t.tax > 0 ? [{ kind: "pair", right: "منها ضريبة", left: formatMoney(t.tax) } as Row] : []),
-    { kind: "pair", right: "الإجمالي", left: formatMoney(t.total), size: 30, bold: true },
+    { kind: "pair", right: "الإجمالي", left: formatMoney(t.total), size: 32, bold: true },
+    ...(inWords ? [{ kind: "center", text: inWords, size: 18 } as Row] : []),
     ...s.payments.map((p): Row => ({ kind: "pair", right: p.label ?? METHOD[p.method], left: formatMoney(p.amountMinor) })),
     ...((d.changeMinor ?? 0) > 0 ? [{ kind: "pair", right: "الباقي", left: formatMoney(d.changeMinor ?? 0) } as Row] : []),
     ...(d.points
@@ -206,6 +230,8 @@ export function receiptRows(d: ReceiptData): Row[] {
         ]
       : []),
     { kind: "rule" },
+    ...(look.terms ? [{ kind: "center", text: look.terms, size: 18 } as Row, { kind: "rule" } as Row] : []),
+    ...(qr ? [{ kind: "qr", text: qr } as Row, { kind: "center", text: "امسح لعرض الفاتورة على تلفونك", size: 17 } as Row] : []),
     ...tail,
   ];
 }
@@ -237,7 +263,8 @@ export function drawReceipt(rows: Row[], dots: number, images = new Map<string, 
   const scale = (base / 22) * textScale;
   const canvas = document.createElement("canvas");
   canvas.width = dots;
-  canvas.height = 4000;
+  // Tall enough for any row (a wrapped name, the logo, the QR); trimmed to what was drawn at the end.
+  canvas.height = Math.min(32000, 1200 + rows.length * 160);
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, dots, canvas.height);
@@ -274,6 +301,39 @@ export function drawReceipt(rows: Row[], dots: number, images = new Map<string, 
       const h = Math.round(img.height * k);
       ctx.drawImage(img, Math.round((dots - w) / 2), y, w, h);
       y += h + 8;
+    }
+    else if (r.kind === "qr") {
+      // About 40% of the paper wide, centred, in whole dots per module so it stays sharp.
+      const m = qrMatrix(r.text);
+      const cell = Math.max(2, Math.floor((dots * 0.4) / m.length));
+      const size = cell * m.length;
+      const x0 = Math.round((dots - size) / 2);
+      m.forEach((row, ry) => row.forEach((on, cx) => on && ctx.fillRect(x0 + cx * cell, y + ry * cell, cell, cell)));
+      y += size + 8;
+    }
+    else if (r.kind === "cols") {
+      // Right to left: the name takes the most room; the numbers sit centred in theirs.
+      const W = dots - 2 * pad;
+      const widths = [0.44, 0.17, 0.18, 0.21].map((k) => k * W);
+      const lh = font(r.head ? 19 : 21, !!r.head);
+      const cells = r.cells.map((c, i) => wrap(c, widths[i] - 6));
+      let right = dots - pad;
+      cells.forEach((lines, i) => {
+        ctx.textAlign = i === 0 ? "right" : "center";
+        const x = i === 0 ? right : right - widths[i] / 2;
+        lines.forEach((line, k) => ctx.fillText(line, x, y + k * lh));
+        right -= widths[i];
+      });
+      y += Math.max(...cells.map((c) => c.length)) * lh;
+      if (r.sub?.length) {
+        const sl = font(17);
+        ctx.textAlign = "right";
+        for (const line of r.sub.flatMap((x) => wrap(x, W))) {
+          ctx.fillText(line, dots - pad, y);
+          y += sl;
+        }
+      }
+      y += 4;
     }
     else if (r.kind === "rule") {
       ctx.setLineDash([6, 4]);
