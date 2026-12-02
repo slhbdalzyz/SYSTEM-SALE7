@@ -33,7 +33,7 @@ export const KEEP_TABLES = [
 
 /** Children before parents: each delete runs after the rows that point at it are gone. */
 export const MOVES_TABLES = [
-  "loan_moves", "loans", "loyalty_entries", "payments", "product_serials", "payroll_entries", "payroll_months", "sale_lines",
+  "technician_shares", "oil_pours", "oil_containers", "pack_counts", "car_visits", "loan_moves", "loans", "loyalty_entries", "payments", "product_serials", "payroll_entries", "payroll_months", "sale_lines",
   "customer_payments", "drawer_moves", "installment_plans", "supplier_payments", "purchase_lines",
   "purchase_invoices", "stock_counts", "stock_transfer_lines", "stock_transfers", "stock_movements",
   "breakdowns", "kitchen_tickets", "repairs", "quotes", "expenses", "money_movements", "money_cleared",
@@ -41,7 +41,7 @@ export const MOVES_TABLES = [
 ];
 
 export const CATALOG_TABLES = [
-  "quick_keys", "quick_groups", "recipe_lines", "unit_prices", "barcodes", "product_units", "products",
+  "technician_rates", "cars", "quick_keys", "quick_groups", "recipe_lines", "unit_prices", "barcodes", "product_units", "products",
   "categories", "offers", "kits", "customers", "suppliers",
 ];
 

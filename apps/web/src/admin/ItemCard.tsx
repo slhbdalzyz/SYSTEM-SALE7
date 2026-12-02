@@ -89,7 +89,7 @@ export function ItemCard({ call, initial = "", categoryId = "", onClose, onCreat
     setElectronics(f.serials);
     setPharmacy(f.pharmacy);
     // No expiry dates in the shop, or kinds of shop whose goods don't go off: don't ask.
-    if (!f.expiry || ["auto_parts", "building", "furniture", "stationery", "clothing", "electronics"].includes(t)) setExpiry(false);
+    if (!f.expiry || ["auto_parts", "oils", "building", "furniture", "stationery", "clothing", "electronics"].includes(t)) setExpiry(false);
     if (t === "furniture" && f.serials) setWarranty("12");
     if (t === "clothing" && f.variants) setVariants(true);
     if (t === "pharmacy" && f.pharmacy) { setExpiry(f.expiry); setBase("شريط"); setPacks([{ name: "علبة", qty: "", barcode: "" }]); }

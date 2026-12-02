@@ -45,13 +45,14 @@ const MAX_ROWS = 5_000_000;
 export const PARTS = ["products", "customers", "suppliers", "moves"] as const;
 type Part = (typeof PARTS)[number];
 const PART_TABLES: Record<Part, string[]> = {
-  products: ["categories", "products", "product_units", "barcodes", "quick_groups", "quick_keys", "offers", "kits"],
+  products: ["categories", "products", "product_units", "barcodes", "quick_groups", "quick_keys", "offers", "kits", "technician_rates"],
   customers: ["customers"],
   suppliers: ["suppliers"],
   moves: [
     "shifts", "sales", "sale_lines", "payments", "loyalty_entries", "customer_payments", "purchase_invoices", "purchase_lines",
     "supplier_payments", "stock_transfers", "stock_transfer_lines", "stock_movements", "product_serials", "repairs", "quotes",
     "installment_plans", "expenses", "payroll_months", "payroll_entries", "money_movements", "loans", "loan_moves", "alerts",
+    "oil_containers", "oil_pours", "pack_counts", "cars", "car_visits", "technician_shares",
   ],
 };
 

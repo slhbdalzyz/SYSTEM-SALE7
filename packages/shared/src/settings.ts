@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DEFAULT_DEBT_MESSAGE, DEFAULT_INVOICE_MESSAGE } from "./whatsapp";
 import { tillLayoutSchema } from "./tillLayout";
+import { oilSettingsSchema } from "./oils";
 
 const text = (max: number) => z.string().trim().max(max).default("");
 /** A small picture kept in the settings as a data: URL (a logo, a stamp, a signature). */
@@ -222,6 +223,8 @@ export const shopSettingsSchema = z.object({
   })).max(30).default([]),
   /** Built-in ways of paying this shop does not take, kept off the till (card, sadad, edfali…). */
   hiddenMethods: z.array(z.string()).default([]),
+  /** Oils shops: oil change intervals, the labour service, reminders, loose labels. */
+  oils: oilSettingsSchema.default({}),
 });
 export type PayMethod = ShopSettings["payMethods"][number];
 export type ShopSettings = z.infer<typeof shopSettingsSchema>;

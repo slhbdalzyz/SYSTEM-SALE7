@@ -10,6 +10,7 @@ import { audit, inTx, type Tx } from "../db";
 import { checkExpirySoon } from "../expiry";
 import { requireDevice } from "../auth";
 import { payrollPurchase } from "./payroll";
+import { pourLine, saleCar, saleShares } from "./oils";
 import type { TokenPayload } from "../auth";
 
 type Result = { id: string; status: "accepted" | "duplicate" } | { id: string; status: "rejected"; error: string };
@@ -131,11 +132,19 @@ async function recordSale(app: FastifyInstance, who: TokenPayload, s: SaleInput)
 
   const unitIds = [...new Set(s.lines.map((l) => l.unitId))];
   const units = await app.db.query(
-    `SELECT u.id, u.product_id, u.factor_milli, u.price_minor, u.is_base, p.cost_minor, p.name, p.category_id, p.is_weighted, p.rx, p.serialized, p.warranty_months, p.is_service
+    `SELECT u.id, u.product_id, u.factor_milli, u.price_minor, u.is_base, p.cost_minor, p.name, p.category_id, p.is_weighted, p.rx, p.serialized, p.warranty_months, p.is_service, p.loose_mode
      FROM product_units u JOIN products p ON p.id = u.product_id WHERE u.tenant_id = $1 AND u.id = ANY($2)`,
     [tid, unitIds],
   );
   const byUnit = new Map(units.rows.map((u) => [u.id as string, u]));
+  // Oils sold loose in "pack" mode sell at the price of the pack poured from: not an override.
+  const loosePrices = new Map<string, Set<number>>();
+  const looseIds = [...new Set(units.rows.filter((u) => u.loose_mode === "pack").map((u) => u.product_id as string))];
+  if (looseIds.length) {
+    for (const r of (await app.db.query(`SELECT product_id, loose_price_minor FROM product_units WHERE product_id = ANY($1::uuid[]) AND is_pack AND loose_price_minor IS NOT NULL`, [looseIds])).rows) {
+      loosePrices.set(r.product_id, (loosePrices.get(r.product_id) ?? new Set()).add(Number(r.loose_price_minor)));
+    }
+  }
   for (const l of s.lines) {
     const u = byUnit.get(l.unitId);
     if (!u || u.product_id !== l.productId) throw new Reject(`الصنف غير موجود: ${l.name}`);
@@ -201,22 +210,27 @@ async function recordSale(app: FastifyInstance, who: TokenPayload, s: SaleInput)
       const taken = new Map<string, number>();
       // Keys set to "open price" sell at whatever the cashier types: not an override.
       const openPrice = await openPriceProducts(tx, tid);
+      const techLines: Parameters<typeof saleShares>[1]["lines"] = [];
       for (const l of s.lines) {
         const u = byUnit.get(l.unitId)!;
         const t = computeLine(l);
         const baseQty = Math.round((l.qtyMilli * u.factor_milli) / 1000);
         const recipe = recipes.get(l.productId);
         const unitCost = recipe ? recipeCost(recipe, ingredientCost) : Number(u.cost_minor);
-        const cost = Math.round((unitCost * baseQty) / 1000);
+        // Oil poured loose costs what the containers it came from cost when they were opened.
+        const cost = l.pours?.length
+          ? await pourLine(tx, { tid, who, saleId: s.id, number: s.number, at: s.createdAt, productId: l.productId, name: l.name, pours: l.pours })
+          : Math.round((unitCost * baseQty) / 1000);
         // Electronics: the numbers of the pieces sold, and the warranty they carry from today.
         const serials = [...new Set((l.serials ?? []).map(normSerial).filter(Boolean))];
         const warranty = warrantyUntil(s.createdAt, Number(u.warranty_months ?? 0));
-        await tx.query(
+        const lineId = (await tx.query(
           `INSERT INTO sale_lines (tenant_id, sale_id, product_id, unit_id, name, qty_milli, price_minor, discount_minor, tax_minor, total_minor, cost_minor, promo_minor, offer_id, note, serials, warranty_until)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
           [tid, s.id, l.productId, l.unitId, l.name, l.qtyMilli, l.priceMinor, t.discount, t.tax, t.total, cost, Math.min(l.promoMinor, t.discount),
             l.offerId && knownOffers.has(l.offerId) ? l.offerId : null, l.note || null, serials.length ? serials : null, warranty],
-        );
+        )).rows[0].id as string;
+        if (l.techs?.length && u.is_service) techLines.push({ lineId, productId: l.productId, name: l.name, qtyMilli: l.qtyMilli, priceMinor: l.priceMinor, discountMinor: l.discountMinor, promoMinor: Math.min(l.promoMinor, t.discount), taxBp: l.taxBp, techs: l.techs });
         if (u.serialized || serials.length) await sellSerials(tx, { tid, who, saleId: s.id, number: s.number, at: s.createdAt, productId: l.productId, name: l.name, pieces: Math.round(baseQty / 1000), serials, warranty });
         // A service takes nothing from stock, unless it has a recipe of the parts it uses.
         const usage = u.is_service && !recipe ? [] : recipeUsage([{ productId: l.productId, baseMilli: baseQty }], recipes);
@@ -229,9 +243,16 @@ async function recordSale(app: FastifyInstance, who: TokenPayload, s: SaleInput)
           );
           taken.set(productId, (taken.get(productId) ?? 0) + qty);
         }
-        if (l.priceMinor !== u.price_minor && l.priceMinor !== tierPrices.get(l.unitId) && !openPrice.has(l.productId)) overrides.push({ name: l.name, catalog: u.price_minor, sold: l.priceMinor });
+        if (l.priceMinor !== u.price_minor && l.priceMinor !== tierPrices.get(l.unitId) && !openPrice.has(l.productId) && !loosePrices.get(l.productId)?.has(l.priceMinor)) overrides.push({ name: l.name, catalog: u.price_minor, sold: l.priceMinor });
       }
       if (quote) await tx.query(`UPDATE quotes SET status = 'sold', sale_id = $2 WHERE id = $1`, [quote.id, s.id]);
+      // Technicians: their share of the services they did, on the fee after every discount.
+      if (techLines.length) {
+        const afterLines = totals.subtotal - totals.lineDiscount;
+        await saleShares(tx, { tid, storeId: who.sid ?? null, saleId: s.id, number: s.number, at: s.createdAt, by: who.sub, invoiceFactor: afterLines > 0 ? totals.total / afterLines : 1, lines: techLines });
+      }
+      // Oils shops: the car's card and its visit.
+      if (s.car) await saleCar(tx, { tid, saleId: s.id, at: s.createdAt, totalMinor: totals.total, customerId: s.customerId ?? null, car: s.car, items: s.lines.map((l) => l.name).join("، ") });
       for (const p of s.payments) {
         // A shop's own way of paying only ever counts as card or transfer money.
         const label = p.label && (p.method === "card" || p.method === "transfer") ? p.label : null;

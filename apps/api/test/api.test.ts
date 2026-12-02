@@ -3279,7 +3279,9 @@ describe("the cashier screen's frames, colours and customer slides", () => {
 
 describe("open shifts the owner can't find", () => {
   it("lists them from every branch, warns about one forgotten for a day, and closes them all with the password", async () => {
-    const reg = await call("POST", "/auth/register", undefined, { businessName: "محل الورديات", storeName: "الرئيسي", ownerName: "سالم", email: "openshifts@test.ly", password: "password123" });
+    // From its own address, so the sign-up limit of the tests before it does not get in the way.
+    const regRes = await app.inject({ method: "POST", url: "/auth/register", remoteAddress: "10.0.8.31", payload: { businessName: "محل الورديات", storeName: "الرئيسي", ownerName: "سالم", email: "openshifts@test.ly", password: "password123" } });
+    const reg = { body: regRes.json() };
     const o = reg.body.token;
     // A second branch (the basic plan allows one, so straight in the database).
     const branch = { body: (await db.query(`INSERT INTO stores (tenant_id, name) SELECT tenant_id, 'فرع البحر' FROM stores WHERE id = $1 RETURNING id`, [reg.body.storeId])).rows[0] };
@@ -3730,5 +3732,176 @@ describe("paying off a debt any way a sale can be paid", () => {
     // A till on an older version still sends the single form.
     const old = await call("POST", `/customers/${c.id}/payments`, t, { id: randomUUID(), method: "cash", amountMinor: 1000, shiftId: shift });
     expect(old.body.balanceMinor).toBe(24000);
+  });
+});
+
+describe("oils shop: packs and loose, open containers, car card, technicians", () => {
+  let t: string;
+  let till: string;
+  let shift: string;
+  let store: string;
+  let oil: { id: string; litre: string; one: string; four: string };
+  let change: { id: string; unit: string };
+  let mohamed: string;
+  let ali: string;
+  const fresh = async (url: string, body: unknown) => (await app.inject({ method: "POST", url, payload: body as object, remoteAddress: "10.0.7.47" })).json();
+  const sale = (number: string, lines: object[], total: number, extra: object = {}) => ({
+    id: randomUUID(), number, shiftId: shift, createdAt: new Date().toISOString(), lines, payments: [{ method: "cash", amountMinor: total }], totalMinor: total, ...extra,
+  });
+  const stockOf = async (pid: string) => Number((await db.query(`SELECT COALESCE(sum(qty_milli),0) AS q FROM stock_movements WHERE product_id = $1`, [pid])).rows[0].q);
+
+  it("opens an oils shop with its departments and its features on", async () => {
+    const r = await fresh("/auth/register", { businessName: "زيوت الأمانة", storeName: "الرئيسي", ownerName: "سالم", email: "oils@test.ly", password: "password123", businessType: "oils" });
+    t = r.token;
+    store = r.storeId;
+    expect((await call("GET", "/categories", t)).body.map((c: { name: string }) => c.name)).toEqual(expect.arrayContaining(["زيوت محرك", "فلاتر", "خدمات"]));
+    const d = await call("POST", "/devices", t, { storeId: store, name: "كاشير" });
+    const u = await call("POST", "/users", t, { name: "مدير", role: "manager", pin: "1357" });
+    till = (await fresh("/auth/pin", { deviceToken: d.body.deviceToken, userId: u.body.id, pin: "1357" })).token;
+    shift = randomUUID();
+    await call("POST", "/shifts/open", till, { id: shift, openingCashMinor: 0 });
+  });
+
+  it("makes an oil sold loose by the litre and in sealed 1 and 4 litre packs", async () => {
+    const r = await call("POST", "/oils/products", t, {
+      name: "رافينول 10W-40", costMinor: 14000, looseMode: "pack", loosePriceMinor: 20000,
+      packs: [{ name: "علبة 1 لتر", sizeMilli: 1000, priceMinor: 22000, barcode: "4014835000001", loosePriceMinor: 21000 }, { name: "جالون 4 لتر", sizeMilli: 4000, priceMinor: 75000, barcode: "4014835000004", loosePriceMinor: 19000 }],
+    });
+    expect(r.status).toBe(200);
+    const p = (await call("GET", "/oils/products", t)).body[0];
+    expect(p).toMatchObject({ name: "رافينول 10W-40", looseMode: "pack" });
+    const units = p.units as { id: string; name: string; isBase: boolean; isPack: boolean; sealed: number | null }[];
+    oil = { id: p.id, litre: units.find((u) => u.isBase)!.id, one: units.find((u) => u.name === "علبة 1 لتر")!.id, four: units.find((u) => u.name === "جالون 4 لتر")!.id };
+    expect(units.filter((u) => u.isPack)).toHaveLength(2);
+    // The till sees the packs and the loose mode.
+    const synced = (await call("GET", "/sync/catalog", till)).body.products.find((x: { id: string }) => x.id === oil.id);
+    expect(synced.looseMode).toBe("pack");
+    expect(synced.units.find((u: { id: string }) => u.id === oil.four)).toMatchObject({ pack: true, loosePriceMinor: 19000, barcodes: ["4014835000004"] });
+    // Bought by the gallon: the stock is in litres, and the gallons count as sealed.
+    await call("POST", "/purchases", t, { storeId: store, lines: [{ unitId: oil.four, qtyMilli: 3000, unitCostMinor: 60000 }, { unitId: oil.one, qtyMilli: 5000, unitCostMinor: 16000 }] });
+    expect(await stockOf(oil.id)).toBe(17000);
+    const sync = (await call("GET", "/sync/containers", till)).body;
+    expect(sync.sealed[oil.four]).toBe(3);
+    expect(sync.sealed[oil.one]).toBe(5);
+    expect(sync.open).toEqual([]);
+  });
+
+  it("pours loose from a gallon opened at the till, at that gallon's loose price and cost", async () => {
+    const c1 = randomUUID();
+    const s = sale("O-1", [{ productId: oil.id, unitId: oil.litre, name: "رافينول 10W-40 (فرط)", qtyMilli: 1500, priceMinor: 19000, pours: [{ containerId: c1, unitId: oil.four, opened: true, qtyMilli: 1500 }] }], 28500);
+    expect((await call("POST", "/sales/batch", till, { sales: [s] })).body.results[0].status).toBe("accepted");
+    // The loose price of the gallon is not a price change.
+    expect((await db.query(`SELECT 1 FROM audit_log WHERE entity_id = $1 AND action = 'sale.price_mismatch'`, [s.id])).rowCount).toBe(0);
+    const sync = (await call("GET", "/sync/containers", till)).body;
+    expect(sync.sealed[oil.four]).toBe(2);
+    expect(sync.open).toHaveLength(1);
+    expect(sync.open[0]).toMatchObject({ id: c1, packName: "جالون 4 لتر", sizeMilli: 4000, leftMilli: 2500 });
+    // The cost is the gallon's: 60 LYD for 4 litres = 15 a litre.
+    const line = (await db.query(`SELECT cost_minor FROM sale_lines WHERE sale_id = $1`, [s.id])).rows[0];
+    expect(Number(line.cost_minor)).toBe(22500);
+    expect(await stockOf(oil.id)).toBe(15500);
+
+    // 3 litres: the 2.5 left in the open gallon and half a litre from a new one (opened offline, by its own id).
+    const c2 = randomUUID();
+    const s2 = sale("O-2", [{ productId: oil.id, unitId: oil.litre, name: "رافينول 10W-40 (فرط)", qtyMilli: 3000, priceMinor: 19000, pours: [{ containerId: c1, qtyMilli: 2500 }, { containerId: c2, unitId: oil.four, opened: true, qtyMilli: 500 }] }], 57000);
+    expect((await call("POST", "/sales/batch", till, { sales: [s2] })).body.results[0].status).toBe("accepted");
+    const after = (await call("GET", "/sync/containers", till)).body;
+    expect(after.open.map((c: { id: string; leftMilli: number }) => [c.id, c.leftMilli])).toEqual([[c2, 3500]]);
+    expect(after.sealed[oil.four]).toBe(1);
+    // Selling a sealed gallon takes one off the shelf.
+    const s3 = sale("O-3", [{ productId: oil.id, unitId: oil.four, name: "رافينول (جالون 4 لتر)", qtyMilli: 1000, priceMinor: 75000 }], 75000);
+    await call("POST", "/sales/batch", till, { sales: [s3] });
+    expect((await call("GET", "/sync/containers", till)).body.sealed[oil.four]).toBe(0);
+  });
+
+  it("finishes a container with what was left written off as loss, and counts the sealed packs", async () => {
+    const open = (await call("GET", "/sync/containers", till)).body.open[0];
+    const before = await stockOf(oil.id);
+    const r = await call("POST", "/oils/containers/events", till, { events: [{ id: open.id, action: "finish", at: new Date().toISOString() }] });
+    expect(r.body.done[0].lossMilli).toBe(3500);
+    expect(await stockOf(oil.id)).toBe(before - 3500);
+    // Sent twice: done once.
+    expect((await call("POST", "/oils/containers/events", till, { events: [{ id: open.id, action: "finish", at: new Date().toISOString() }] })).body.done[0].lossMilli).toBe(0);
+    // A pack opened at the till with no sale.
+    const c3 = randomUUID();
+    await call("POST", "/oils/containers/events", till, { events: [{ id: c3, action: "open", productId: oil.id, unitId: oil.one, at: new Date().toISOString() }] });
+    expect((await call("GET", "/sync/containers", till)).body.sealed[oil.one]).toBe(4);
+    // The shelf has 6 one-litre bottles: the count puts the books right.
+    expect((await call("POST", "/oils/pack-count", t, { storeId: store, counts: [{ unitId: oil.one, counted: 6 }] })).body.changed).toBe(1);
+    expect((await call("GET", "/sync/containers", till)).body.sealed[oil.one]).toBe(6);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tripoli" });
+    const rep = (await call("GET", `/oils/report?from=${today}&to=${today}`, t)).body;
+    expect(rep.loose).toMatchObject({ qty_milli: 4500, total_minor: 85500, bills: 2 });
+    expect(rep.packs[0]).toMatchObject({ pack_name: "جالون 4 لتر", qty_milli: 1000, total_minor: 75000 });
+    expect(rep.loss).toMatchObject({ milli: 3500, valueMinor: 52500 });
+    expect(rep.open).toHaveLength(1);
+    expect(rep.sealed.find((x: { unitId: string }) => x.unitId === oil.one).sealed).toBe(6);
+  });
+
+  it("keeps the car card: made at the till by its plate, the next change worked out", async () => {
+    const car = randomUUID();
+    const s = sale("O-4", [{ productId: oil.id, unitId: oil.one, name: "رافينول (علبة 1 لتر)", qtyMilli: 4000, priceMinor: 22000 }], 88000,
+      { car: { id: car, plate: "5-123456", name: "هيونداي أكسنت 2015", ownerName: "علي", phone: "0912345678", km: 120000, oilProductId: oil.id, oilQtyMilli: 4000, changed: true } });
+    expect((await call("POST", "/sales/batch", till, { sales: [s] })).body.results[0].status).toBe("accepted");
+    const cars = (await call("GET", "/sync/cars", till)).body;
+    expect(cars[0]).toMatchObject({ id: car, plate: "5-123456", lastKm: 120000, nextKm: 125000, oilQtyMilli: 4000 });
+    expect(cars[0].nextAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Same plate written another way, from another till: the same car.
+    const s2 = sale("O-5", [{ productId: oil.id, unitId: oil.one, name: "رافينول (علبة 1 لتر)", qtyMilli: 1000, priceMinor: 22000 }], 22000, { car: { id: randomUUID(), plate: "5 123456" } });
+    await call("POST", "/sales/batch", till, { sales: [s2] });
+    const list = (await call("GET", "/cars?q=123456", t)).body.cars;
+    expect(list).toHaveLength(1);
+    expect(list[0].visits).toBe(2);
+    expect(list[0].nextKm).toBe(125000);
+    const card = (await call("GET", `/cars/${car}`, t)).body;
+    expect(card.visits.map((v: { number: string }) => v.number)).toEqual(["O-5", "O-4"]);
+    const msg = (await call("GET", `/cars/${car}/reminder`, t)).body;
+    expect(msg.text).toContain("هيونداي أكسنت 2015");
+    expect(msg.text).toContain("125,000");
+    await call("POST", `/cars/${car}/reminded`, t);
+    expect((await call("GET", `/cars/${car}`, t)).body.remindedAt).toBeTruthy();
+  });
+
+  it("gives technicians their share of the service fee, split and overridden, and takes it back on a return", async () => {
+    mohamed = (await call("POST", "/technicians", t, { name: "محمد", phone: "0910000001", rate: { kind: "percent", value: 3000 } })).body.id;
+    ali = (await call("POST", "/technicians", t, { name: "علي", salaryMinor: 500000 })).body.id;
+    // Technicians with no login do not take a user place on the plan.
+    expect((await call("GET", "/technicians", till)).body.map((x: { name: string }) => x.name)).toEqual(["علي", "محمد"]);
+    const svc = await call("POST", "/products", t, { name: "تغيير زيت", isService: true, units: [{ name: "خدمة", priceMinor: 20000, isBase: true }] });
+    change = { id: svc.body.id, unit: svc.body.units[0].id };
+    await call("PUT", "/technicians/rates", t, { productId: change.id, rate: { kind: "percent", value: 5000 } });
+    // Ali gets a fixed 8 for every change instead.
+    await call("PUT", "/technicians/rates", t, { productId: change.id, userId: ali, rate: { kind: "fixed", value: 8000 } });
+    const rates = (await call("GET", "/technicians/rates", t)).body;
+    expect(rates.services[0]).toMatchObject({ name: "تغيير زيت", rate: { kind: "percent", value: 5000 } });
+
+    // Two changes, 40 LYD, with 5 off the bill: Mohamed (half) and Ali (half).
+    const s = sale("O-6", [{ productId: change.id, unitId: change.unit, name: "تغيير زيت", qtyMilli: 2000, priceMinor: 20000, techs: [{ userId: mohamed, partBp: 5000 }, { userId: ali, partBp: 5000 }] }], 35000, { invoiceDiscountMinor: 5000 });
+    expect((await call("POST", "/sales/batch", till, { sales: [s] })).body.results[0].status).toBe("accepted");
+    const shares = (await db.query(`SELECT user_id, base_minor, amount_minor FROM technician_shares WHERE sale_id = $1 ORDER BY amount_minor`, [s.id])).rows;
+    // Mohamed: 50% of his half of 35 = 8.75. Ali: 8 a change × 2 × his half = 8.
+    expect(shares.map((x) => [x.user_id, Number(x.base_minor), Number(x.amount_minor)])).toEqual([[ali, 17500, 8000], [mohamed, 17500, 8750]]);
+    const month = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tripoli" }).slice(0, 7);
+    const sheet = (await call("GET", `/payroll/${ali}?month=${month}`, t)).body;
+    expect(sheet.byKind.commission).toBe(8000);
+    expect(sheet.netMinor).toBe(508000);
+
+    // One change comes back: each gives back half.
+    const orig = (await call("GET", "/sales/lookup?number=O-6", till)).body;
+    const r = await call("POST", "/returns", till, { id: randomUUID(), number: "O-R1", originalSaleId: orig.id, shiftId: shift, lines: [{ saleLineId: orig.lines[0].id, qtyMilli: 1000 }], refundMethod: "cash", reason: "ما تمش" });
+    expect(r.status).toBe(200);
+    const board = (await call("GET", `/technicians/board?month=${month}`, t)).body.technicians;
+    const m = board.find((x: { id: string }) => x.id === mohamed);
+    expect(m).toMatchObject({ shareMinor: 4375, bills: 1 });
+    expect(board.find((x: { id: string }) => x.id === ali).shareMinor).toBe(4000);
+    const st = (await call("GET", `/technicians/${mohamed}/statement?month=${month}`, t)).body;
+    expect(st.rows.map((x: { number: string; amount_minor: number }) => [x.number, x.amount_minor])).toEqual([["O-6", 8750], ["O-R1", -4375]]);
+    // Paid out from the sheet like any salary.
+    expect((await call("POST", "/payroll/entries", t, { userId: mohamed, kind: "payment", amountMinor: 4375, storeId: store })).status).toBe(200);
+    expect((await call("GET", `/technicians/board?month=${month}`, t)).body.technicians.find((x: { id: string }) => x.id === mohamed).paidMinor).toBe(4375);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Tripoli" });
+    const sum = (await call("GET", `/technicians/summary?from=${today}&to=${today}`, t)).body;
+    expect(sum).toMatchObject({ sharesMinor: 8375 });
+    expect(sum.afterSharesMinor).toBe(sum.servicesProfitMinor - 8375);
   });
 });

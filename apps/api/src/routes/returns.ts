@@ -6,6 +6,7 @@ import { audit, inTx } from "../db";
 import { HttpError, authenticate, requireDevice, verifyApproval } from "../auth";
 import { alertBigReturn, flushPushes } from "../alerts";
 import { payrollReturn } from "./payroll";
+import { returnShares } from "./oils";
 import { addPoints } from "../loyalty";
 
 export async function returnRoutes(app: FastifyInstance) {
@@ -104,12 +105,14 @@ export async function returnRoutes(app: FastifyInstance) {
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,$8,$8,0,now(),$10,'return',$11,$12,$13)`,
           [b.id, who.tid, who.sid, who.did, b.shiftId ?? null, who.sub, b.number, -total, -tax, orig.customer_id, orig.id, approvedBy, b.reason],
         );
+        const shareBack: { origLineId: string; lineId: string; fraction: number }[] = [];
         for (const p of priced) {
-          await tx.query(
+          const lineId = (await tx.query(
             `INSERT INTO sale_lines (tenant_id, sale_id, product_id, unit_id, name, qty_milli, price_minor, discount_minor, tax_minor, total_minor, cost_minor, original_line_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11)`,
+             VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10,$11) RETURNING id`,
             [who.tid, b.id, p.l.product_id, p.l.unit_id, p.l.name, -p.qty, p.l.price_minor, -p.taxMinor, -p.totalMinor, -p.costMinor, p.l.id],
-          );
+          )).rows[0].id as string;
+          shareBack.push({ origLineId: p.l.id, lineId, fraction: Math.min(1, p.qty / Number(p.l.qty_milli)) });
           // A cooked dish does not go back on the shelf, and its ingredients are already used.
           await tx.query(
             `INSERT INTO stock_movements (tenant_id, store_id, product_id, qty_milli, kind, ref_id, note, user_id)
@@ -127,6 +130,8 @@ export async function returnRoutes(app: FastifyInstance) {
             await tx.query(`UPDATE products SET updated_at = now() WHERE id = $1`, [p.l.product_id]);
           }
         }
+        // A service coming back takes its technicians' share back with it.
+        await returnShares(tx, { tid: who.tid, storeId: who.sid ?? null, returnId: b.id, number: b.number, by: who.sub, lines: shareBack });
         if (loyalty.pointsMinor > 0) {
           await tx.query(`INSERT INTO payments (tenant_id, sale_id, method, amount_minor) VALUES ($1,$2,'points',$3)`, [who.tid, b.id, -loyalty.pointsMinor]);
         }

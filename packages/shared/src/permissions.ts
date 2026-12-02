@@ -54,6 +54,8 @@ export const PAYROLL_KINDS = {
   deduction: { label: "خصم / جزاء", sign: -1 },
   paid_leave: { label: "إجازة براتب", sign: 0 },
   payment: { label: "صرف من الراتب", sign: 0 },
+  commission: { label: "حصة من الخدمات", sign: 1 },
+  commission_back: { label: "رجوع حصة (مرتجع)", sign: -1 },
 } as const;
 export type PayrollKind = keyof typeof PAYROLL_KINDS;
 

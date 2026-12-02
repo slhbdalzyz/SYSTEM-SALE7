@@ -33,6 +33,8 @@ import { loadPrinterSettings } from "../hardware/printer";
 import { CameraScanner, hasCamera } from "../hardware/CameraScanner";
 import { QuickPad, visibleKeys } from "./quickpad";
 import { LoanDialog } from "./loans";
+import { CarBox, CarDialog, ContainersDialog, PourDialog, TechDialog, available, keepCar, keepPours, loadOil, loadTechs, printLooseLabel, type LocalOil, type OilChange, type Technician } from "./oils";
+import { groupPours, litres, oilSettingsSchema, type LineTech } from "@pos/shared";
 import type { LoanMoveKind } from "../localdb";
 
 type Dialog =
@@ -64,6 +66,10 @@ type Dialog =
   | { kind: "quote" }
   | { kind: "kit" }
   | { kind: "deal" }
+  | { kind: "pour"; product: CatalogProduct; key?: string; qtyMilli?: number }
+  | { kind: "containers" }
+  | { kind: "car" }
+  | { kind: "tech"; key: string | null }
   | null;
 
 /** A customer being served. Several can be open at once, one tab each. */
@@ -137,6 +143,26 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
   // The till follows the shop's features (🧩 مميزات المحل): tables and kitchen, quotes, delivery, kits, price tiers.
   const mods = useMemo(() => shopModules(shop?.type, shop?.settings.modules), [shop]);
   const restaurant = mods.tables;
+  // Oils shops: what is open and sealed, the technicians, and the shop's oil settings.
+  const oilsOn = mods.oils || mods.cars || mods.technicians;
+  const oilSet = shop?.settings.oils ?? oilSettingsSchema.parse({});
+  const [oil, setOil] = useState<LocalOil>({ open: [], sealed: {} });
+  const [techs, setTechs] = useState<Technician[]>([]);
+  useEffect(() => void setMeta("oilsOn", oilsOn), [oilsOn]);
+  const [allProducts, setAllProducts] = useState<CatalogProduct[]>([]);
+  useEffect(() => {
+    if (dialog?.kind === "car" || dialog?.kind === "containers") void db.products.filter((p) => p.active).toArray().then((ps) => setAllProducts(ps.sort((x, y) => x.name.localeCompare(y.name, "ar"))));
+    // The quantity of oil poured loose is changed in its own window.
+    if (dialog?.kind === "qty") {
+      const l = lines.find((x) => x.key === dialog.key);
+      if (l?.pours) void reopenPour(l);
+    }
+  }, [dialog]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!oilsOn) return;
+    void loadOil().then(setOil);
+    void loadTechs().then(setTechs);
+  }, [oilsOn, sync?.lastSync]);
   const tierOf = (c: { priceTier?: CustomerTier | null } | null | undefined) => (mods.tiers ? c?.priceTier ?? null : null);
   const scanRef = useRef<HTMLInputElement>(null);
   const device = session.device;
@@ -277,6 +303,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
       return;
     }
     if (p.isWeighted && k.qtyMilli === 1000) return setDialog({ kind: "weight", product: p });
+    if (p.looseMode && unit.isBase && mods.oils) return setDialog({ kind: "pour", product: p, qtyMilli: k.qtyMilli !== 1000 ? k.qtyMilli : undefined });
     put(lineFor(p, unit, k.qtyMilli));
     focusScan();
   }
@@ -395,6 +422,8 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
     // Its number was not scanned: ask for it now, while the box is in the cashier's hand.
     const added = r.lines.find((l) => l.key === r.key);
     if (added?.serialized && !added.noSerial && serialsMissing(added) > 0) setTimeout(() => setDialog({ kind: "serial", key: r.key }), 0);
+    // A service in a shop with technicians: who did it, while it is fresh.
+    else if (added?.service && !added.techs && isNew && mods.technicians && techs.length) setTimeout(() => setDialog({ kind: "tech", key: r.key }), 0);
   }
 
   async function scan(raw: string) {
@@ -410,6 +439,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
     const hit = await findByCode(text);
     if (hit) {
       if (hit.serial) put({ ...lineFor(hit.product, hit.unit, 1000), serials: [hit.serial] });
+      else if (hit.product.looseMode && hit.unit.isBase && mods.oils) setDialog({ kind: "pour", product: hit.product });
       else if (hit.qtyMilli) put(lineFor(hit.product, hit.unit, hit.qtyMilli));
       else if (hit.product.isWeighted) setDialog({ kind: "weight", product: hit.product });
       else put(lineFor(hit.product, hit.unit, Math.round(times * 1000)));
@@ -434,6 +464,8 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
     // A model in several sizes or colours: pick the piece from its grid.
     if (p.variants && p.groupId) return setDialog({ kind: "variant", groupId: p.groupId, times });
     if (p.isWeighted) return setDialog({ kind: "weight", product: p });
+    // An oil sold loose: how much, and from which open container.
+    if (p.looseMode && mods.oils) return setDialog({ kind: "pour", product: p, qtyMilli: times !== 1 ? Math.round(times * 1000) : undefined });
     const unit = p.units.find((u) => u.isBase) ?? p.units[0];
     put(lineFor(p, unit, Math.round(times * 1000)));
     focusScan();
@@ -447,8 +479,60 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
   }
 
   function changeQty(key: string, delta: number) {
+    // Oil poured loose: the amount and its containers are chosen again.
+    const poured = lines.find((l) => l.key === key && l.pours);
+    if (poured) return void reopenPour(poured);
     // Fewer phones: the last numbers scanned come off with them.
     setLines((ls) => ls.flatMap((l) => (l.key !== key ? [l] : l.qtyMilli + delta <= 0 ? [] : [{ ...l, qtyMilli: l.qtyMilli + delta, ...(l.serials ? { serials: l.serials.slice(0, Math.max(0, Math.round((l.qtyMilli + delta) / 1000))) } : {}) }])));
+  }
+
+  async function reopenPour(l: CartLine) {
+    const p = await db.products.get(l.productId);
+    if (p) setDialog({ kind: "pour", product: p, key: l.key, qtyMilli: l.qtyMilli });
+  }
+
+  /** Lines poured loose go on the bill (replacing the one being changed), with a label if asked. */
+  function addPoured(ls: CartLine[], label: boolean, replace?: string) {
+    setDialog(null);
+    if (!ls.length) return;
+    setLines((cur) => [...cur.filter((x) => x.key !== replace), ...ls]);
+    setSelected(ls[ls.length - 1].key);
+    scanSound("new", prefs.scanSound, prefs.sound);
+    setLastPaid(null);
+    if (label) for (const l of ls) printLooseLabel(l, device?.storeName);
+    focusScan();
+  }
+
+  /** The car on the bill; «تغيير زيت» also puts its oil, its filter and the labour on the bill. */
+  async function carDone(r: OilChange, change: boolean) {
+    setDeal((d) => ({ ...d, car: r.car }));
+    setDialog(null);
+    if (!change) return focusScan();
+    const add: CartLine[] = [];
+    for (const p of [r.filter, r.service]) {
+      if (!p) continue;
+      const u = p.units.find((x) => x.isBase) ?? p.units[0];
+      add.push(lineFor(p, u, 1000));
+    }
+    if (add.length) setLines((cur) => add.reduce((acc, l) => addLine(acc, l).lines, cur));
+    const svc = add.find((l) => l.service);
+    if (r.oil) {
+      const p = r.oil.product;
+      const sealed = p.units.find((u) => u.pack && u.factorMilli === r.oil!.qtyMilli && (oil.sealed[u.id] ?? 0) > 0);
+      // The car takes a whole pack that is on the shelf: sold sealed. Otherwise poured loose.
+      if (sealed || !p.looseMode || !mods.oils) setLines((cur) => addLine(cur, lineFor(p, sealed ?? p.units.find((u) => u.isBase)!, sealed ? 1000 : r.oil!.qtyMilli)).lines);
+      else return setDialog({ kind: "pour", product: p, qtyMilli: r.oil.qtyMilli });
+    }
+    if (svc && mods.technicians && techs.length) return setDialog({ kind: "tech", key: svc.key });
+    flash(`🛢 تغيير زيت: ${r.car.plate}`);
+    focusScan();
+  }
+
+  function techDone(t: LineTech[], all: boolean, key: string | null) {
+    const names = t.map((x) => techs.find((y) => y.id === x.userId)?.name ?? "").filter(Boolean).join("، ");
+    setLines((ls) => ls.map((l) => ((all ? l.service : l.key === key) ? { ...l, techs: t.length ? t : undefined, techNames: t.length ? names : undefined } : l)));
+    setDialog(null);
+    focusScan();
   }
 
   function removeLine(key: string) {
@@ -597,6 +681,12 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
     });
     // Until the next sync, count the new debt locally so the credit limit still holds offline.
     if (customer && credit > 0) await db.customers.update(customer.id, { balanceMinor: customer.balanceMinor + credit });
+    // Oils: the open containers and sealed packs on this device follow the sale, and the car's card too.
+    if (oilsOn) {
+      await keepPours(lines);
+      if (deal.car) await keepCar(deal.car, oilSet);
+      void loadOil().then(setOil);
+    }
     // Points too: worked out here the same way the server will, so the receipt can show them.
     let points: ReceiptData["points"];
     if (customer && rules?.enabled) {
@@ -965,6 +1055,10 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
       case "loans": return mods.loans ? <button key={b} onClick={() => setDialog({ kind: "loans" })} disabled={!shift}>🤝 سلف وأمانات</button> : null;
       case "drawerMove": return <button key={b} onClick={() => setDialog({ kind: "drawer" })} disabled={!shift}>💵 إيداع / سحب <kbd>Alt+D</kbd></button>;
       case "void": return <button key={b} onClick={voidCart} disabled={!lines.length} className="danger">إلغاء الفاتورة</button>;
+      case "car": return mods.cars ? <button key={b} onClick={() => setDialog({ kind: "car" })}>🚗 {deal.car ? deal.car.plate : "السيارة"}</button> : null;
+      case "oilChange": return mods.cars ? <button key={b} onClick={() => setDialog({ kind: "car" })}>🛢 تغيير زيت</button> : null;
+      case "tech": return mods.technicians ? <button key={b} onClick={() => setDialog({ kind: "tech", key: selectedLine?.service ? selectedLine.key : null })} disabled={!lines.some((l) => l.service)}>👨‍🔧 الفني</button> : null;
+      case "oilOpen": return mods.oils ? <button key={b} onClick={() => setDialog({ kind: "containers" })}>🛢 العبوات المفتوحة</button> : null;
       case "keys": return <button key={b} onClick={() => setDialog({ kind: "keys" })} className="ghost">⌨️ الاختصارات <kbd>{kbd("help")}</kbd></button>;
     }
   }
@@ -1078,6 +1172,10 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
                           </div>
                         )}
                         {l.note && <div className="line-note">📝 {l.note}</div>}
+                        {l.pours && l.pours.length > 0 && <div className="muted small">🛢 {groupPours(l.pours).map((p) => `${litres(p.qtyMilli)} من ${p.packName}${p.opened ? (p.times > 1 ? ` جديد × ${p.times}` : " جديد") : ""}`).join(" + ")}</div>}
+                        {l.service && mods.technicians && (
+                          <button type="button" className="ghost small serial-tag" onClick={(e) => { e.stopPropagation(); setDialog({ kind: "tech", key: l.key }); }}>👨‍🔧 {l.techNames || "مين دارها؟"}</button>
+                        )}
                         {l.serialized && (
                           <button type="button" className="ghost small serial-tag" onClick={(e) => { e.stopPropagation(); setDialog({ kind: "serial", key: l.key }); }}>
                             📱 {l.serials?.length ? l.serials.join("، ") : l.noSerial ? "بدون رقم" : "امسح رقم الجهاز"}{serialsMissing(l) > 0 && l.serials?.length ? ` (ناقص ${serialsMissing(l)})` : ""}
@@ -1088,7 +1186,9 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
                         {(l.promoMinor ?? 0) > 0 && <div className="offer-tag">🏷 {l.offerName} −{formatMoney(l.promoMinor!)}</div>}
                       </td>
                       <td className="qty">
-                        {l.isWeighted ? (
+                        {l.pours ? (
+                          <button onClick={(e) => { e.stopPropagation(); void reopenPour(l); }}>{litres(l.qtyMilli)}</button>
+                        ) : l.isWeighted ? (
                           <button onClick={() => setDialog({ kind: "qty", key: l.key })} className="num">{formatQty(l.qtyMilli, true)} كغ</button>
                         ) : (
                           <>
@@ -1153,6 +1253,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
             )}
             {customer && <CustomerBox c={customer} rules={rules} onClear={() => pickCustomer(null)} />}
             <DealBox deal={deal} onEdit={() => setDialog({ kind: "deal" })} onClearQuote={() => setDeal((d) => ({ ...d, quoteId: null, quoteNumber: null }))} />
+            {mods.cars && <CarBox car={deal.car} onEdit={() => setDialog({ kind: "car" })} />}
             {message && lines.length > 0 && <div className={message.bad ? "error" : "badge ok"} style={{ textAlign: "center" }}>{message.text}</div>}
             {receipt?.sale && !lines.length && (shop?.settings.whatsapp.offerAfterSale ?? true) && (
               <button className="wa-offer" onClick={() => setDialog({ kind: "wa" })}>
@@ -1260,6 +1361,22 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
       {dialog?.kind === "deal" && (
         <DealDialog deal={deal} customer={customer} onClose={() => { setDialog(null); focusScan(); }} onDone={(d) => { setDeal(d); setDialog(null); focusScan(); }} />
       )}
+      {dialog?.kind === "pour" && (
+        <PourDialog product={dialog.product} oil={available(oil, lines, dialog.key)} settings={oilSet} initialMilli={dialog.qtyMilli}
+          onClose={() => { setDialog(null); focusScan(); }} onDone={(ls, label) => addPoured(ls, label, dialog.key)} />
+      )}
+      {dialog?.kind === "containers" && (
+        <ContainersDialog oil={available(oil, lines)} products={allProducts} onChanged={() => void loadOil().then(setOil).then(() => void syncNow())} onClose={() => { setDialog(null); focusScan(); }} />
+      )}
+      {dialog?.kind === "car" && (
+        <CarDialog current={deal.car ?? null} products={allProducts} settings={oilSet} onDone={(r, ch) => void carDone(r, ch)}
+          onClear={() => { setDeal((d) => ({ ...d, car: null })); setDialog(null); focusScan(); }} onClose={() => { setDialog(null); focusScan(); }} />
+      )}
+      {dialog?.kind === "tech" && (
+        <TechDialog techs={techs} current={lines.find((l) => l.key === dialog.key)?.techs ?? lines.find((l) => l.service && l.techs)?.techs ?? []}
+          oneLine={dialog.key ? lines.find((l) => l.key === dialog.key)?.name ?? null : null}
+          onDone={(t, all) => techDone(t, all, dialog.key)} onClose={() => { setDialog(null); focusScan(); }} />
+      )}
       {dialog?.kind === "printer" && <PrinterDialog onClose={() => { setDialog(null); focusScan(); }} />}
       {dialog?.kind === "mypay" && (
         <Modal title="راتبي" onClose={() => { setDialog(null); focusScan(); }}>
@@ -1281,7 +1398,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
           }}
         />
       )}
-      {dialog?.kind === "qty" && (
+      {dialog?.kind === "qty" && !lines.find((l) => l.key === dialog.key)?.pours && (
         <AmountDialog
           title="الكمية"
           label={lines.find((l) => l.key === dialog.key)?.isWeighted ? "الوزن (كغ)" : "العدد"}

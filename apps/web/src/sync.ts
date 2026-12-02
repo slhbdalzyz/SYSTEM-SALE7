@@ -2,6 +2,7 @@ import type { CatalogCustomer, CatalogProduct, Offer } from "@pos/shared";
 import { api, ApiError } from "./api";
 import { db, getMeta, setMeta, storeCatalog } from "./localdb";
 import { session } from "./session";
+import { syncOils } from "./pos/oils";
 
 export interface SyncState {
   online: boolean;
@@ -154,6 +155,18 @@ export async function flushOutbox(token: string) {
     }
     await db.outbox.delete(item.seq!);
   }
+  // Packs opened and finished at the till («فتح جالون»، «خلصت»), after the sales that poured from them.
+  const events = items.filter((i) => i.kind === "container");
+  for (let i = 0; i < events.length; i += 100) {
+    const chunk = events.slice(i, i + 100);
+    try {
+      await api("/oils/containers/events", { token, body: { events: chunk.map((c) => c.payload) } });
+      await db.outbox.bulkDelete(chunk.map((c) => c.seq!));
+    } catch (e) {
+      if (e instanceof ApiError && e.status > 0) for (const c of chunk) await db.outbox.update(c.seq!, { error: e.message });
+      else throw e;
+    }
+  }
   for (const item of items.filter((i) => i.kind === "drawer")) {
     try {
       await api("/shifts/drawer", { token, body: item.payload });
@@ -203,6 +216,7 @@ export async function syncNow() {
     await syncOffers(token);
     await syncExpiry(token);
     await syncTables(token);
+    await syncOils(token);
     update({ online: true, lastSync: new Date().toISOString(), error: null });
     await heartbeat(token, await refreshCounts());
   } catch (e) {

@@ -14,6 +14,7 @@ export type TillLayout = (typeof TILL_LAYOUTS)[number];
 export const TILL_BUTTONS = [
   "qty", "price", "discount", "remove", "alternatives", "quote", "deal", "kit", "note", "hold", "held",
   "customer", "return", "reprint", "a4", "drawerOpen", "drawerMove", "loans", "void", "keys",
+  "car", "oilChange", "tech", "oilOpen",
 ] as const;
 export type TillButton = (typeof TILL_BUTTONS)[number];
 export const TILL_BUTTON_LABELS: Record<TillButton, string> = {
@@ -21,6 +22,7 @@ export const TILL_BUTTON_LABELS: Record<TillButton, string> = {
   quote: "عرض سعر", deal: "مشروع / توصيل", kit: "قائمة جاهزة", note: "ملاحظة", hold: "تعليق", held: "الفواتير المعلقة",
   customer: "العميل / تسديد", return: "مرتجع", reprint: "إعادة طباعة", a4: "طباعة A4", drawerOpen: "فتح الدرج",
   drawerMove: "إيداع / سحب", loans: "سلف وأمانات", void: "إلغاء الفاتورة", keys: "الاختصارات",
+  car: "السيارة", oilChange: "تغيير زيت", tech: "الفني", oilOpen: "العبوات المفتوحة",
 };
 
 /** Keyboard actions the owner can move to another key. */
@@ -81,7 +83,7 @@ export const LAYOUT_SPECS: Record<TillLayout, LayoutSpec> = {
   },
   tech: {
     label: "هواتف وإلكترونيات وقطع غيار", icon: "📱", text: "رقم الجهاز (IMEI) والضمان والأقساط والصيانة في نفس الشاشة.",
-    grid: false, fastCash: false, touch: false, customerFirst: false, bigTotal: false, first: ["customer", "alternatives", "note", "deal", "quote", "return", "a4"], hide: [],
+    grid: false, fastCash: false, touch: false, customerFirst: false, bigTotal: false, first: ["car", "oilChange", "tech", "oilOpen", "customer", "alternatives", "note", "deal", "quote", "return", "a4"], hide: [],
     placeholder: "امسح الباركود أو رقم القطعة أو اكتب الاسم",
   },
   wholesale: {
@@ -101,7 +103,7 @@ export function layoutForBusiness(t: BusinessType | string | null | undefined): 
     case "restaurant": return "restaurant";
     case "clothing": return "clothing";
     case "pharmacy": return "pharmacy";
-    case "electronics": case "auto_parts": return "tech";
+    case "electronics": case "auto_parts": case "oils": return "tech";
     case "building": case "wholesale": case "furniture": return "wholesale";
     default: return "standard";
   }

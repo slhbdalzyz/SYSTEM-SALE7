@@ -111,6 +111,89 @@ export async function seedDemo(db: Q) {
   await addRestaurant(db);
   await addElectronics(db);
   await addBuilding(db);
+  await addOils(db);
+}
+
+/**
+ * An oils corner (the demo bar switches the type): engine oils in 1, 4 and 5 litre packs sold sealed or
+ * loose from open gallons, filters, the oil-change service, two technicians and a car due for a change.
+ */
+async function addOils(db: Q) {
+  if ((await db.query(`SELECT 1 FROM oil_containers LIMIT 1`)).rows.length) return;
+  const dev = (await db.query(`SELECT tenant_id AS tid, store_id AS sid FROM devices WHERE kind = 'pos' ORDER BY created_at LIMIT 1`)).rows[0];
+  if (!dev) return;
+  const { tid, sid } = dev;
+  const cat = async (name: string, icon: string, sort: number) =>
+    (await db.query(`INSERT INTO categories (tenant_id, name, icon, sort) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`, [tid, name, icon, sort])).rows[0]?.id
+      ?? (await db.query(`SELECT id FROM categories WHERE tenant_id = $1 AND name = $2`, [tid, name])).rows[0].id;
+  const oils = await cat("زيوت محرك", "🛢️", 60);
+  const filters = await cat("فلاتر", "🧰", 61);
+  const services = await cat("خدمات", "🛠️", 62);
+  // name, cost per litre, loose price per litre, mode, packs [name, litres, price, barcode, sealed, loose price], open [pack index, litres left]
+  const items: [string, number, number, "fixed" | "pack", [string, number, number, string, number, number | null][], [number, number][]][] = [
+    ["رافينول 10W-40", 14000, 23000, "fixed", [["علبة 1 لتر", 1, 22000, "4014835000011", 24, null], ["جالون 4 لتر", 4, 75000, "4014835000044", 10, null], ["جالون 5 لتر", 5, 90000, "4014835000059", 6, null]], [[1, 1500], [2, 4200]]],
+    ["شل هيلكس 5W-30", 18000, 26000, "pack", [["علبة 1 لتر", 1, 28000, "5011987000011", 18, 27000], ["جالون 4 لتر", 4, 96000, "5011987000044", 8, 25000]], [[1, 2750]]],
+    ["توتال 20W-50", 10000, 15000, "fixed", [["جالون 4 لتر", 4, 55000, "3425901000044", 12, null], ["جالون 5 لتر", 5, 66000, "3425901000059", 5, null]], [[0, 800]]],
+  ];
+  const oilIds: string[] = [];
+  for (const [name, cost, loose, mode, packs, open] of items) {
+    const pid = (await db.query(`INSERT INTO products (tenant_id, name, category_id, cost_minor, loose_mode, min_stock_milli) VALUES ($1,$2,$3,$4,$5,8000) RETURNING id`, [tid, name, oils, cost, mode])).rows[0].id;
+    oilIds.push(pid);
+    await db.query(`INSERT INTO product_units (tenant_id, product_id, name, factor_milli, price_minor, is_base) VALUES ($1,$2,'لتر فرط',1000,$3,true)`, [tid, pid, loose]);
+    let litresMilli = 0;
+    const units: string[] = [];
+    for (const [pname, size, price, code, sealed, lp] of packs) {
+      const uid = (await db.query(`INSERT INTO product_units (tenant_id, product_id, name, factor_milli, price_minor, is_base, is_pack, loose_price_minor) VALUES ($1,$2,$3,$4,$5,false,true,$6) RETURNING id`, [tid, pid, pname, size * 1000, price, lp])).rows[0].id;
+      units.push(uid);
+      await db.query(`INSERT INTO barcodes (tenant_id, unit_id, code) VALUES ($1,$2,$3)`, [tid, uid, code]);
+      await db.query(`INSERT INTO pack_counts (tenant_id, store_id, unit_id, qty, note) VALUES ($1,$2,$3,$4,'رصيد أول المدة')`, [tid, sid, uid, sealed]);
+      litresMilli += sealed * size * 1000;
+    }
+    for (const [i, left] of open) {
+      const size = packs[i][1] * 1000;
+      // Opened ones were counted in the pack_counts above, then taken off the sealed shelf.
+      await db.query(`INSERT INTO pack_counts (tenant_id, store_id, unit_id, qty, note) VALUES ($1,$2,$3,1,'رصيد أول المدة')`, [tid, sid, units[i]]);
+      await db.query(
+        `INSERT INTO oil_containers (id, tenant_id, store_id, product_id, unit_id, size_milli, left_milli, cost_minor, opened_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() - interval '2 days')`,
+        [crypto.randomUUID(), tid, sid, pid, units[i], size, left, cost],
+      );
+      litresMilli += left;
+    }
+    await db.query(`INSERT INTO stock_movements (tenant_id, store_id, product_id, qty_milli, kind) VALUES ($1,$2,$3,$4,'adjust')`, [tid, sid, pid, litresMilli]);
+  }
+  const filterIds: string[] = [];
+  for (const [name, price, cost, code] of [["فلتر زيت تويوتا", 25000, 14000, "4009026000011"], ["فلتر زيت هيونداي/كيا", 22000, 12000, "4009026000028"]] as [string, number, number, string][]) {
+    const pid = (await db.query(`INSERT INTO products (tenant_id, name, category_id, cost_minor) VALUES ($1,$2,$3,$4) RETURNING id`, [tid, name, filters, cost])).rows[0].id;
+    filterIds.push(pid);
+    const uid = (await db.query(`INSERT INTO product_units (tenant_id, product_id, name, factor_milli, price_minor, is_base) VALUES ($1,$2,'حبة',1000,$3,true) RETURNING id`, [tid, pid, price])).rows[0].id;
+    await db.query(`INSERT INTO barcodes (tenant_id, unit_id, code) VALUES ($1,$2,$3)`, [tid, uid, code]);
+    await db.query(`INSERT INTO stock_movements (tenant_id, store_id, product_id, qty_milli, kind) VALUES ($1,$2,$3,30000,'adjust')`, [tid, sid, pid]);
+  }
+  // Labour: 30% of the oil change to whoever does it, a fixed 5 dinars a wash.
+  let change = "";
+  for (const [name, price, kind, value] of [["تغيير زيت (أجرة)", 15000, "percent", 3000], ["غسيل محرك", 20000, "fixed", 5000], ["تشحيم", 10000, "percent", 3000]] as [string, number, string, number][]) {
+    const pid = (await db.query(`INSERT INTO products (tenant_id, name, category_id, is_service, quick, tech_kind, tech_value) VALUES ($1,$2,$3,true,true,$4,$5) RETURNING id`, [tid, name, services, kind, value])).rows[0].id;
+    if (!change) change = pid;
+    await db.query(`INSERT INTO product_units (tenant_id, product_id, name, factor_milli, price_minor, is_base) VALUES ($1,$2,'خدمة',1000,$3,true)`, [tid, pid, price]);
+  }
+  for (const [name, phone] of [["محمد", "0911112233"], ["علي", "0922223344"]]) {
+    await db.query(`INSERT INTO users (tenant_id, name, role, job_title, permissions, technician, phone) VALUES ($1,$2,'cashier','فني','{}',true,$3)`, [tid, name, phone]);
+  }
+  await db.query(`UPDATE tenants SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{oils}', $2::jsonb) WHERE id = $1`, [tid, JSON.stringify({ serviceProductId: change })]);
+  // Two cars: one changed last month, one overdue.
+  const cars: [string, string, string, string, number, number, string, number][] = [
+    ["5-123456", "هيونداي أكسنت 2015", "سالم", "0913334455", 4, 1, "2026-09-10", 118000],
+    ["8-654321", "تويوتا كورولا 2018", "خالد", "0924445566", 4, 0, "2026-11-05", 86000],
+  ];
+  for (const [plate, car, owner, phone, qty, f, last, km] of cars) {
+    const at = new Date(`${last}T09:00:00Z`);
+    const next = new Date(at); next.setUTCMonth(next.getUTCMonth() + 3);
+    await db.query(
+      `INSERT INTO cars (id, tenant_id, plate, plate_key, name, owner_name, phone, oil_product_id, oil_qty_milli, filter_product_id, interval_km, interval_months, last_km, last_at, next_km, next_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,5000,3,$11,$12,$13,$14)`,
+      [crypto.randomUUID(), tid, plate, plate.replace(/-/g, ""), car, owner, phone, oilIds[f], qty * 1000, filterIds[f], km, at.toISOString(), km + 5000, next.toISOString().slice(0, 10)],
+    );
+  }
 }
 
 /**
