@@ -49,6 +49,12 @@ label { display: grid; gap: 4px; font-size: .9rem; color: var(--muted); }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: start; }
 th { color: var(--muted); font-weight: 600; font-size: .85rem; }
+/* A number cell reads left to right, but sits under its header like every other cell. */
+html[dir="rtl"] td.num { text-align: right; }
+/* The items list: what it costs is secondary, how many are left is what the eye looks for. */
+.items-table td.cost { color: var(--muted); }
+.items-table td.stock b { font-weight: 700; }
+.items-table td.stock small { color: var(--muted); margin-inline-start: 4px; }
 
 /* Cashier */
 .pos { display: grid; grid-template-rows: auto 1fr; height: 100vh; }
