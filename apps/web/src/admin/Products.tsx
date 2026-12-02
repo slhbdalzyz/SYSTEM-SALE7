@@ -257,7 +257,7 @@ export function Products({ call, storeId, onLabels, mods = shopModules("other") 
       )}
       {manage && <Departments call={call} list={cats} reload={load} onClose={() => setManage(false)} />}
       <div className="card" style={{ padding: 0, overflow: "auto" }}>
-        <table>
+        <table className="items-table">
           <thead><tr><th>الصنف</th><th>القسم</th><th>الوحدات والأسعار</th><th>التكلفة</th><th>المخزون</th><th /></tr></thead>
           <tbody>
             {folded.map(({ item: p, count }) => {
@@ -269,8 +269,8 @@ export function Products({ call, storeId, onLabels, mods = shopModules("other") 
                     {p.attrs && (p.attrs.color || p.attrs.size) && <div className="row" style={{ gap: 4 }}>{p.attrs.color && <span className="badge">🎨 {p.attrs.color}</span>}{p.attrs.size && <span className="badge">📏 {p.attrs.size}</span>}</div>}</td>
                   <td className="muted">{catName(p.categoryId) || "—"}</td>
                   <td>{p.units.map((u) => <div key={u.id}>{u.name}{!u.isBase && <span className="muted"> ({formatQty(u.factorMilli, false)})</span>}: {u.priceMinor ? <span className="num">{formatMoney(u.priceMinor)}</span> : <span className="muted">بدون سعر</span>}</div>)}</td>
-                  <td className="num">{formatMoney(p.costMinor)}</td>
-                  <td>{p.isService ? <span className="muted">🛠️ خدمة</span> : <span className={low ? "badge bad" : ""}><span className="num">{formatQty(p.stockMilli ?? 0, p.isWeighted)}</span></span>}</td>
+                  <td className="num cost">{formatMoney(p.costMinor)}</td>
+                  <td className="stock">{p.isService ? <span className="muted">🛠️ خدمة</span> : <span className={low ? "badge bad" : ""}><b className="num">{formatQty(p.stockMilli ?? 0, p.isWeighted)}</b><small>{p.isWeighted ? "كغ" : p.units.find((u) => u.isBase)?.name ?? ""}</small></span>}</td>
                   <td><button onClick={() => setForm(toForm(p))}>تعديل</button></td>
                 </tr>
               );
@@ -356,8 +356,8 @@ function ModelRow({ pieces, dept, onOpen }: { pieces: Row[]; dept: string; onOpe
       <td>{variantBaseName(pieces[0])} <span className="badge">👕 {pieces.length} مقاس ولون</span></td>
       <td className="muted">{dept || "—"}</td>
       <td>{hi ? <span className="num">{lo === hi ? formatMoney(lo) : `${formatMoney(lo, "")} – ${formatMoney(hi)}`}</span> : <span className="muted">بدون سعر</span>}</td>
-      <td className="num">{formatMoney(pieces[0].costMinor)}</td>
-      <td><span className="num">{formatQty(stock, false)}</span>{out > 0 && <> <span className="badge bad">{out} خالص</span></>}</td>
+      <td className="num cost">{formatMoney(pieces[0].costMinor)}</td>
+      <td className="stock"><b className="num">{formatQty(stock, false)}</b><small>قطعة</small>{out > 0 && <> <span className="badge bad">{out} خالص</span></>}</td>
       <td><button onClick={(e) => { e.stopPropagation(); onOpen(); }}>المقاسات</button></td>
     </tr>
   );

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { METHOD_LABELS, formatMoney, formatQty, readShopSettings, type RefundMethod, type SaleInput, type ShopSettings } from "@pos/shared";
+import { INVOICE_SIZES, INVOICE_SIZE_LABELS, METHOD_LABELS, formatMoney, formatQty, readShopSettings, type InvoiceSize, type RefundMethod, type SaleInput, type ShopSettings } from "@pos/shared";
 import type { Call } from "./Admin";
-import { sendInvoice } from "../whatsapp";
+import { SendInvoiceDialog } from "../pos/SendInvoice";
+import { printPage } from "../hardware/pageInvoice";
 import { downloadCsv } from "./charts";
 import { Modal } from "../pos/dialogs";
 import { Receipt, type ReceiptData } from "../pos/Receipt";
-import { printReceipt } from "../hardware/printer";
+import { loadPrinterSettings, printReceipt } from "../hardware/printer";
 
 interface Row {
   id: string; number: string; kind: "sale" | "return"; created_at: string; total_minor: number; discount_minor: number; shift_id: string | null;
@@ -21,7 +22,7 @@ interface Detail {
   total_minor: number; paid_minor: number; change_minor: number; shift_id: string | null; reason: string | null; original_sale_id: string | null; original_number: string | null;
   store_name: string; receipt_footer: string | null; device_name: string; cashier: string; customer_name: string | null; customer_phone?: string | null; employee_name: string | null; approved_by_name: string | null;
   shift_opened_at: string | null; shift_closed_at: string | null; shift_cashier: string | null;
-  lines: { id: string; product_id: string; unit_id: string; name: string; qty_milli: number; price_minor: number; discount_minor: number; tax_minor: number; total_minor: number; promo_minor: number; offer_name: string | null; tax_bp: number }[];
+  lines: { id: string; product_id: string; unit_id: string; name: string; qty_milli: number; price_minor: number; discount_minor: number; tax_minor: number; total_minor: number; promo_minor: number; offer_name: string | null; tax_bp: number; unit_name?: string | null; code?: string | null }[];
   payments: { method: string; label?: string | null; amount_minor: number }[];
   returns: { id: string; number: string; created_at: string; amount_minor: number; reason: string | null }[];
 }
@@ -95,6 +96,7 @@ export function receiptFromDetail(d: Detail, shop: { name: string; settings: Sho
     lines: d.lines.map((l) => ({
       productId: l.product_id, unitId: l.unit_id, name: l.name, qtyMilli: l.qty_milli, priceMinor: l.price_minor,
       discountMinor: Math.max(0, l.discount_minor - l.promo_minor), promoMinor: l.promo_minor, offerName: l.offer_name, taxBp: l.tax_bp,
+      ...(l.unit_name ? { unitName: l.unit_name } : {}), ...(l.code ? { code: l.code } : {}),
     })),
     payments: d.payments.map((p) => ({ method: p.method as SaleInput["payments"][number]["method"], amountMinor: p.amount_minor, ...(p.label ? { label: p.label } : {}) })),
   };
@@ -292,7 +294,7 @@ export function Invoices({ call, storeId, stores }: { call: Call; storeId: strin
   );
 }
 
-function InvoiceDetail({ call, id, onClose, onOpen }: { call: Call; id: string; onClose: () => void; onOpen: (id: string) => void }) {
+export function InvoiceDetail({ call, id, onClose, onOpen }: { call: Call; id: string; onClose: () => void; onOpen: (id: string) => void }) {
   const [d, setD] = useState<Detail | null>(null);
   const [shop, setShop] = useState<{ name: string; settings: ShopSettings } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -303,14 +305,23 @@ function InvoiceDetail({ call, id, onClose, onOpen }: { call: Call; id: string; 
     void call<{ name: string; settings: unknown }>("/settings").then((s) => setShop({ name: s.name, settings: readShopSettings(s.settings) })).catch(() => undefined);
   }, [call, id]);
 
+  const [size, setSize] = useState<InvoiceSize | null>(null);
+  const [sending, setSending] = useState(false);
+  const printSize = size ?? shop?.settings.receipt.officeSize ?? "A4";
+  const docData = useMemo(() => (d ? { ...receiptFromDetail(d, shop ?? { name: d.store_name, settings: readShopSettings({}) }), customerPhone: d.customer_phone ?? null } : null), [d, shop]);
+  // What the customer gets is the invoice itself, not a reprint: no «نسخة» on it.
+  const sendData = useMemo(() => (docData ? { ...docData, copy: false } : null), [docData]);
+
   async function reprint() {
-    if (!d) return;
-    const r = receiptFromDetail(d, shop ?? { name: d.store_name, settings: readShopSettings({}) });
-    setPaper(r);
-    // Let the page render the paper first: the browser's print dialog prints that.
-    await new Promise((ok) => setTimeout(ok, 60));
+    const r = docData;
+    if (!r) return;
     try {
-      await printReceipt(r);
+      // A sheet prints from its own page; the roll goes to this computer's receipt printer.
+      if (printSize !== "roll") return await printPage(r, { size: printSize, textScale: 1, marginMm: 0 });
+      setPaper(r);
+      // Let the page render the paper first: the browser's print dialog prints that.
+      await new Promise((ok) => setTimeout(ok, 60));
+      await printReceipt(r, {}, { ...loadPrinterSettings(), sheet: "roll" });
     } catch (e) {
       setError(`الطابعة ما ردتش: ${(e as Error).message ?? e}`);
     }
@@ -374,13 +385,13 @@ function InvoiceDetail({ call, id, onClose, onOpen }: { call: Call; id: string; 
             <span className="muted">{d.received_at ? `وصلت للسيرفر ${at(d.received_at)}` : ""}</span>
             <span className="spacer" />
             <button onClick={onClose}>إغلاق</button>
-            <button onClick={() => {
-              const phone = d.customer_phone ?? prompt("رقم واتساب الزبون (اتركه فاضي وتختار المحادثة من الواتساب)", "") ?? null;
-              if (phone === null && !d.customer_phone) return;
-              sendInvoice({ shopName: shop?.name ?? d.store_name, settings: shop?.settings, saleId: d.id, number: d.number, totalMinor: Math.abs(d.total_minor), phone });
-            }}>📲 واتساب</button>
+            {!ret && <button onClick={() => setSending(true)}>📲 واتساب</button>}
+            <div className="seg" role="group" aria-label="مقاس الطباعة">
+              {INVOICE_SIZES.map((z) => <button key={z} type="button" className={printSize === z ? "active" : ""} onClick={() => setSize(z)}>{INVOICE_SIZE_LABELS[z]}</button>)}
+            </div>
             <button className="primary" onClick={() => void reprint()}>🖨️ طباعة الفاتورة</button>
           </div>
+          {sending && sendData?.sale && <SendInvoiceDialog receipt={sendData} shopName={shop?.name ?? d.store_name} settings={shop?.settings} initialPhone={d.customer_phone ?? ""} onClose={() => setSending(false)} />}
         </div>
       )}
       <Receipt data={paper} />

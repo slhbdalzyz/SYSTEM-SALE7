@@ -276,4 +276,99 @@ export async function purchasingRoutes(app: FastifyInstance) {
   async function ownStore(tid: string, storeId: string) {
     if (!(await app.db.query(`SELECT 1 FROM stores WHERE id = $1 AND tenant_id = $2`, [storeId, tid])).rowCount) throw new HttpError(404, "الفرع غير موجود");
   }
+
+  // ── The supplier's file: every purchase invoice (owed or paid), every item bought from them ──
+
+  async function supplierOf(tid: string, id: string) {
+    const s = (await app.db.query(
+      `SELECT s.id, s.name, s.phone, s.opening_balance_minor, s.created_at, b.balance_minor FROM suppliers s JOIN supplier_balances b ON b.supplier_id = s.id WHERE s.id = $1 AND s.tenant_id = $2`,
+      [id, tid],
+    )).rows[0];
+    if (!s) throw new HttpError(404, "المورد غير موجود");
+    return s;
+  }
+
+  /**
+   * Every purchase invoice from the supplier, newest first, with what is still owed on each: the
+   * balance is laid on the newest invoices (the oldest is paid first); the opening balance is the oldest.
+   * Same shape as a customer's file, so one screen shows both.
+   */
+  app.get("/suppliers/:id/invoices", managers, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const s = await supplierOf(req.user.tid, id);
+    const r = await app.db.query(
+      `SELECT i.id, COALESCE(NULLIF(i.supplier_ref, ''), to_char(i.invoice_date, 'DD/MM/YYYY')) AS number, i.created_at, i.invoice_date, i.total_minor,
+              (SELECT count(*) FROM purchase_lines l WHERE l.invoice_id = i.id)::int AS lines, st.name AS store_name, u.name AS by_name
+         FROM purchase_invoices i LEFT JOIN stores st ON st.id = i.store_id LEFT JOIN users u ON u.id = i.user_id
+        WHERE i.tenant_id = $1 AND i.supplier_id = $2 ORDER BY i.created_at DESC LIMIT 5000`,
+      [req.user.tid, id],
+    );
+    let left = Math.max(0, Number(s.balance_minor));
+    const invoices = r.rows.map((i) => {
+      const total = Number(i.total_minor);
+      const due = Math.min(total, left);
+      left -= due;
+      return { id: i.id as string, number: i.number as string, kind: "sale", at: i.created_at, totalMinor: total, creditMinor: total, dueMinor: due, status: total === 0 || due === 0 ? "paid" : due < total ? "partial" : "due", lines: i.lines as number, storeName: i.store_name as string | null, cashier: i.by_name as string | null };
+    });
+    const opening = Number(s.opening_balance_minor);
+    return {
+      customer: { id: s.id, name: s.name, phone: s.phone, balanceMinor: Number(s.balance_minor), creditLimitMinor: null, active: true },
+      invoices,
+      opening: opening ? { at: s.created_at, amountMinor: opening, dueMinor: opening > 0 ? Math.min(opening, left) : 0 } : null,
+    };
+  });
+
+  app.get("/suppliers/:id/invoice-lines", managers, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { ids } = z.object({ ids: z.string().max(40_000) }).parse(req.query);
+    const list = ids.split(",").filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 1000);
+    if (!list.length) return {};
+    const r = await app.db.query(
+      `SELECT l.invoice_id, l.name, l.unit_name, l.qty_milli, l.unit_cost_minor, l.total_minor
+         FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id
+        WHERE i.tenant_id = $1 AND i.supplier_id = $2 AND l.invoice_id = ANY($3::uuid[]) ORDER BY l.invoice_id, l.id`,
+      [req.user.tid, id, list],
+    );
+    const out: Record<string, { name: string; unitName: string | null; qtyMilli: number; priceMinor: number; totalMinor: number }[]> = {};
+    for (const l of r.rows) (out[l.invoice_id] ??= []).push({ name: l.name, unitName: l.unit_name, qtyMilli: Number(l.qty_milli), priceMinor: Number(l.unit_cost_minor), totalMinor: Number(l.total_minor) });
+    return out;
+  });
+
+  /** What was bought from the supplier: each item once, how often, how much, first and last time, last cost. */
+  app.get("/suppliers/:id/items", managers, async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { q } = z.object({ q: z.string().trim().max(80).optional() }).parse(req.query);
+    await supplierOf(req.user.tid, id);
+    const r = await app.db.query(
+      `SELECT l.product_id, p.name, count(DISTINCT i.id)::int AS times,
+              COALESCE(sum(l.qty_milli * u.factor_milli / 1000), 0)::bigint AS base_qty_milli,
+              (SELECT bu.name FROM product_units bu WHERE bu.product_id = p.id AND bu.is_base LIMIT 1) AS base_unit,
+              COALESCE(sum(l.total_minor), 0)::bigint AS total_minor, min(i.created_at) AS first_at, max(i.created_at) AS last_at,
+              (array_agg(l.unit_cost_minor ORDER BY i.created_at DESC))[1] AS last_price_minor,
+              (array_agg(l.unit_name ORDER BY i.created_at DESC))[1] AS last_unit
+         FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id JOIN products p ON p.id = l.product_id JOIN product_units u ON u.id = l.unit_id
+        WHERE i.tenant_id = $1 AND i.supplier_id = $2
+          AND ($3::text IS NULL OR p.name ILIKE '%' || $3 || '%' OR l.name ILIKE '%' || $3 || '%' OR p.sku = $3
+               OR EXISTS (SELECT 1 FROM barcodes b JOIN product_units bu ON bu.id = b.unit_id WHERE bu.product_id = p.id AND b.code = $3))
+        GROUP BY l.product_id, p.id, p.name ORDER BY max(i.created_at) DESC LIMIT 2000`,
+      [req.user.tid, id, q || null],
+    );
+    return r.rows.map((x) => ({
+      productId: x.product_id as string, name: x.name as string, times: x.times as number, qtyMilli: Number(x.base_qty_milli), unit: x.base_unit as string | null,
+      totalMinor: Number(x.total_minor), firstAt: x.first_at, lastAt: x.last_at, lastPriceMinor: x.last_price_minor === null ? null : Number(x.last_price_minor), lastUnit: x.last_unit as string | null,
+    }));
+  });
+
+  /** Each time one item was bought from the supplier: when, how many, at what cost, on which invoice. */
+  app.get("/suppliers/:id/items/:productId", managers, async (req) => {
+    const { id, productId } = z.object({ id: z.string().uuid(), productId: z.string().uuid() }).parse(req.params);
+    const r = await app.db.query(
+      `SELECT i.id AS invoice_id, COALESCE(NULLIF(i.supplier_ref, ''), to_char(i.invoice_date, 'DD/MM/YYYY')) AS number, i.created_at,
+              l.name, l.unit_name, l.qty_milli, l.unit_cost_minor, l.total_minor
+         FROM purchase_lines l JOIN purchase_invoices i ON i.id = l.invoice_id
+        WHERE i.tenant_id = $1 AND i.supplier_id = $2 AND l.product_id = $3 ORDER BY i.created_at DESC LIMIT 1000`,
+      [req.user.tid, id, productId],
+    );
+    return r.rows.map((x) => ({ saleId: x.invoice_id as string, number: x.number as string, kind: "sale", at: x.created_at, name: x.name as string, unitName: x.unit_name as string | null, qtyMilli: Number(x.qty_milli), priceMinor: Number(x.unit_cost_minor), discountMinor: 0, totalMinor: Number(x.total_minor) }));
+  });
 }

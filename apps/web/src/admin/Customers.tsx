@@ -4,13 +4,7 @@ import { sendDebtReminder } from "../whatsapp";
 import { Modal } from "../pos/dialogs";
 import type { Call } from "./Admin";
 import { OfficeSettle } from "./OfficeSettle";
-import { partDetail, partName } from "../pos/settleText";
-
-interface Entry {
-  at: string; type: "sale" | "return" | "payment" | "opening"; ref: string; amount_minor: number; balance_minor: number;
-  label?: string | null; bank?: string | null; reference?: string | null; note?: string | null; by_name?: string | null;
-}
-const TYPE = { sale: "فاتورة آجل", return: "مرتجع", payment: "تسديد", opening: "رصيد سابق" } as const;
+import { CustomerFile } from "./CustomerFile";
 
 interface PointsEntry { id: string; points: number; kind: "earn" | "redeem" | "return" | "adjust"; note: string | null; created_at: string; sale_number: string | null; user_name: string | null }
 const POINTS_KIND = { earn: "كسب", redeem: "صرف", return: "مرتجع", adjust: "تعديل يدوي" } as const;
@@ -25,7 +19,7 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
   const [q, setQ] = useState("");
   const [edit, setEdit] = useState<{ id?: string; name: string; phone: string; limit: string; noLimit: boolean; tier: CustomerTier } | null>(null);
   const [projects, setProjects] = useState<{ customer: CatalogCustomer; rows: { project: string; sales: number; totalMinor: number; creditMinor: number; lastAt: string }[] } | null>(null);
-  const [statement, setStatement] = useState<{ customer: CatalogCustomer; entries: Entry[] } | null>(null);
+  const [file, setFile] = useState<CatalogCustomer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [shop, setShop] = useState<{ name: string; settings: ShopSettings } | null>(null);
   const [remind, setRemind] = useState(false);
@@ -80,7 +74,7 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
                   {loyalty && <td className="num">⭐ {c.points ?? 0}</td>}
                   <td className="row">
                     {c.balanceMinor > 0 && <button className="primary" onClick={() => setSettling(c)}>💵 تسديد</button>}
-                    <button onClick={async () => setStatement(await call(`/customers/${c.id}/statement`))}>كشف حساب</button>
+                    <button onClick={() => setFile(c)}>📒 كشف حساب وفواتير</button>
                     {c.priceTier && c.priceTier !== "retail" && <button onClick={async () => setProjects({ customer: c, rows: await call(`/customers/${c.id}/projects`) })}>🏗️ المشاريع</button>}
                     {c.balanceMinor > 0 && <button onClick={() => nudge(c)} title={c.phone ? "" : "ما عندهش رقم: تختار المحادثة من الواتساب"}>{sent.has(c.id) ? "✓ تذكير" : "📲 تذكير"}</button>}
                     {loyalty && <button onClick={async () => { setError(null); setAdjust({ points: "", note: "" }); setPoints(await call(`/customers/${c.id}/points`)); }}>⭐ النقاط</button>}
@@ -151,33 +145,10 @@ export function Customers({ call, isOwner = false, tiers = true }: { call: Call;
         </Modal>
       )}
 
-      {statement && (
-        <Modal title={`كشف حساب: ${statement.customer.name}`} onClose={() => setStatement(null)}>
-          <table>
-            <thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th><th>الرصيد</th></tr></thead>
-            <tbody>
-              {statement.entries.map((e, i) => (
-                <tr key={i}>
-                  <td className="num">{new Date(e.at).toLocaleDateString("en-GB")}</td>
-                  <td>
-                    {TYPE[e.type]}{" "}
-                    {e.type === "payment" ? <span className="muted">{partName({ method: e.ref, label: e.label })}</span> : <span className="num muted">{e.ref}</span>}
-                    {e.type === "payment" && (e.bank || e.reference) && <div className="muted small">🏦 {partDetail(e)}</div>}
-                    {e.type === "payment" && (e.note || e.by_name) && <div className="muted small">{[e.note, e.by_name && `سجّلها ${e.by_name}`].filter(Boolean).join(" · ")}</div>}
-                  </td>
-                  <td className="num">{formatMoney(e.amount_minor)}</td>
-                  <td className="num">{formatMoney(e.balance_minor)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {statement.entries.length === 0 && <span className="muted">ما فيش حركات</span>}
-          <div className="row"><b>الرصيد الحالي</b><span className="spacer" /><b className="num">{formatMoney(statement.customer.balanceMinor)}</b></div>
-        </Modal>
-      )}
+      {file && <CustomerFile key={`${file.id}-${file.balanceMinor}`} call={call} customer={file} shop={shop} onClose={() => setFile(null)} />}
       {settling && (
         <OfficeSettle call={call} customer={settling} shop={shop} onClose={() => setSettling(null)}
-          onDone={async (c) => { setList((l) => l.map((x) => (x.id === c.id ? c : x))); if (statement?.customer.id === c.id) setStatement(await call(`/customers/${c.id}/statement`)); }} />
+          onDone={async (c) => { setList((l) => l.map((x) => (x.id === c.id ? c : x))); if (file?.id === c.id) setFile(c); }} />
       )}
       {projects && (
         <Modal title={`🏗️ مشاريع ${projects.customer.name}`} onClose={() => setProjects(null)}>

@@ -6,6 +6,8 @@ export interface CartLine {
   unitId: string;
   name: string;
   unitName: string;
+  /** The barcode of the unit sold, for invoices that show it. */
+  code?: string;
   priceMinor: number;
   qtyMilli: number;
   discountMinor: number;
@@ -14,7 +16,7 @@ export interface CartLine {
   categoryId?: string | null;
   isBaseUnit?: boolean;
   /** The item's other packings (piece, box…), so the cashier can switch the one sold. Only when it has several. */
-  units?: { id: string; name: string; priceMinor: number; isBase: boolean; tierPrices?: Partial<Record<PriceTier, number>> }[];
+  units?: { id: string; name: string; priceMinor: number; isBase: boolean; code?: string; tierPrices?: Partial<Record<PriceTier, number>> }[];
   /** The unit's normal price and its prices for kinds of customer, so the price follows the customer picked. */
   listPriceMinor?: number;
   tierPrices?: Partial<Record<PriceTier, number>>;
@@ -44,6 +46,7 @@ export function lineFor(product: CatalogProduct, unit: CatalogUnit, qtyMilli: nu
     unitId: unit.id,
     name: product.units.length > 1 ? `${product.name} (${unit.name})` : product.name,
     unitName: unit.name,
+    ...(unit.barcodes?.[0] ? { code: unit.barcodes[0] } : {}),
     priceMinor: tierPrice(unit, tier),
     qtyMilli,
     discountMinor: 0,
@@ -57,7 +60,7 @@ export function lineFor(product: CatalogProduct, unit: CatalogUnit, qtyMilli: nu
     ...(product.warrantyMonths ? { warrantyMonths: product.warrantyMonths } : {}),
     ...(product.isService ? { service: true } : {}),
     ...(product.units.length > 1 && !product.isWeighted
-      ? { units: product.units.map((u) => ({ id: u.id, name: u.name, priceMinor: u.priceMinor, isBase: u.isBase, ...(u.tierPrices ? { tierPrices: u.tierPrices } : {}) })), productName: product.name }
+      ? { units: product.units.map((u) => ({ id: u.id, name: u.name, priceMinor: u.priceMinor, isBase: u.isBase, ...(u.barcodes?.[0] ? { code: u.barcodes[0] } : {}), ...(u.tierPrices ? { tierPrices: u.tierPrices } : {}) })), productName: product.name }
       : {}),
   };
 }
@@ -67,7 +70,7 @@ export function switchUnit(line: CartLine, unitId: string, tier: CustomerTier | 
   const u = line.units?.find((x) => x.id === unitId);
   if (!u || u.id === line.unitId) return line;
   return {
-    ...line, unitId: u.id, unitName: u.name, priceMinor: tierPrice(u, tier), isBaseUnit: u.isBase, discountMinor: 0,
+    ...line, unitId: u.id, unitName: u.name, code: u.code, priceMinor: tierPrice(u, tier), isBaseUnit: u.isBase, discountMinor: 0,
     listPriceMinor: u.priceMinor, tierPrices: u.tierPrices,
     name: `${line.productName ?? line.name.replace(/ \([^)]*\)$/, "")} (${u.name})`,
   };
@@ -145,6 +148,8 @@ export function toSaleInput(
       ...(l.note ? { note: l.note } : {}),
       ...(l.serials?.length ? { serials: l.serials } : {}),
       ...(l.warrantyMonths ? { warrantyMonths: l.warrantyMonths } : {}),
+      ...(l.unitName ? { unitName: l.unitName } : {}),
+      ...(l.code ? { code: l.code } : {}),
     })),
     invoiceDiscountMinor: a.invoiceDiscountMinor,
     payments: a.payments,

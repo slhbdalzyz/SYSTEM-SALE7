@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
-import { formatMoney, readShopSettings, waLink, type ShopSettings } from "@pos/shared";
+import { useEffect, useRef, useState } from "react";
+import { INVOICE_SIZES, INVOICE_SIZE_LABELS, formatMoney, readShopSettings, waLink, type InvoiceSize, type ShopSettings } from "@pos/shared";
+import { SheetPreview } from "../hardware/SheetPreview";
+import { printPage } from "../hardware/pageInvoice";
+import { invoicePdf, saveFile } from "../hardware/invoicePdf";
 import { api } from "../api";
 import { Receipt, type ReceiptData } from "../pos/Receipt";
 import { receiptFromDetail } from "../admin/Invoices";
@@ -10,6 +13,20 @@ type Detail = Parameters<typeof receiptFromDetail>[0] & { shop: { name: string; 
 export function PublicReceipt({ id }: { id: string }) {
   const [data, setData] = useState<{ r: ReceiptData; d: Detail; settings: ShopSettings } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The size the shop sent it in (?s=A4 / A5); the customer can switch.
+  const [size, setSize] = useState<InvoiceSize>(() => {
+    const s = new URLSearchParams(location.search).get("s");
+    return s === "A4" || s === "A5" ? s : "roll";
+  });
+  const [busy, setBusy] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(360);
+  useEffect(() => {
+    const fit = () => setWidth(Math.min(820, (box.current?.parentElement?.clientWidth ?? 380) - 8));
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [data]);
   useEffect(() => {
     api<Detail>(`/public/receipts/${id}`)
       .then((d) => {
@@ -41,9 +58,22 @@ export function PublicReceipt({ id }: { id: string }) {
         <b>{d.shop.name}</b>
         <span className="muted">{d.kind === "return" ? "مرتجع" : "فاتورة"} {d.number} · <span className="num">{formatMoney(Math.abs(d.total_minor))}</span></span>
       </div>
-      <Receipt data={r} preview />
+      {d.kind !== "return" && (
+        <div className="seg" role="group" aria-label="مقاس الفاتورة">
+          {INVOICE_SIZES.map((z) => <button key={z} className={size === z ? "active" : ""} onClick={() => setSize(z)}>{INVOICE_SIZE_LABELS[z]}</button>)}
+        </div>
+      )}
+      <div ref={box}>{size === "roll" || d.kind === "return" ? <Receipt data={r} preview /> : <SheetPreview data={r} size={size} width={width} />}</div>
       <div className="row public-actions">
-        <button className="primary" onClick={() => window.print()}>🖨️ طباعة / حفظ PDF</button>
+        <button className="primary" onClick={() => (size === "roll" || d.kind === "return" ? window.print() : void printPage(r, { size, textScale: 1, marginMm: 0 }))}>🖨️ طباعة</button>
+        <button disabled={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            saveFile(await invoicePdf(r, d.kind === "return" ? "roll" : size));
+          } finally {
+            setBusy(false);
+          }
+        }}>{busy ? "جاري التجهيز…" : "⬇️ تحميل PDF"}</button>
         {phone && <a className="button" href={`tel:${phone}`}>📞 اتصل بالمحل</a>}
         {phone && <a className="button" href={waLink(phone, `بخصوص الفاتورة ${d.number}`)} target="_blank" rel="noopener">💬 واتساب المحل</a>}
       </div>

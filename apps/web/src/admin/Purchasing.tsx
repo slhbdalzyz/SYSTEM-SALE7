@@ -1,11 +1,13 @@
 import { sendSupplierOrder } from "../whatsapp";
 import { useEffect, useMemo, useState } from "react";
-import { formatMoney, formatQty, toMinor, type CatalogProduct } from "@pos/shared";
+import { formatMoney, formatQty, readShopSettings, toMinor, type CatalogProduct, type ShopSettings } from "@pos/shared";
 import { Modal } from "../pos/dialogs";
 import type { Call } from "./Admin";
 import type { LabelDraft } from "./Labels";
 import { ItemCard } from "./ItemCard";
 import { BankSelect, useBanks } from "./banks";
+import { CustomerFile } from "./CustomerFile";
+import { PurchaseDetail, type PurchaseFull } from "./PurchaseDetail";
 
 interface Supplier { id: string; name: string; phone: string | null; note: string | null; active: boolean; balance_minor: number; last_purchase_at: string | null }
 interface Invoice { id: string; supplier_ref: string | null; invoice_date: string; total_minor: number; paid_minor: number; payment_method: keyof typeof INVOICE_METHOD; supplier_name: string | null; store_name: string; lines: number; created_at: string }
@@ -281,7 +283,7 @@ function NewInvoice({ call, storeId, suppliers, reloadSuppliers, draft, clearDra
 
 function Invoices({ call }: { call: Call }) {
   const [list, setList] = useState<Invoice[]>([]);
-  const [open, setOpen] = useState<(Invoice & { lines: { name: string; unit_name: string; qty_milli: number; unit_cost_minor: number; total_minor: number; sell_price_minor: number | null; sell_unit_name: string | null; expiry_date: string | null }[] }) | null>(null);
+  const [open, setOpen] = useState<PurchaseFull | null>(null);
   useEffect(() => void call<Invoice[]>("/purchases").then(setList), [call]);
   return (
     <div className="card" style={{ padding: 0, overflow: "auto" }}>
@@ -302,35 +304,19 @@ function Invoices({ call }: { call: Call }) {
         </tbody>
       </table>
       {list.length === 0 && <p className="muted" style={{ padding: 16 }}>ما فيش فواتير شراء لتوا.</p>}
-      {open && (
-        <Modal title={`فاتورة ${open.supplier_name ?? ""} ${open.supplier_ref ?? ""}`} onClose={() => setOpen(null)}>
-          <table>
-            <thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الشراء</th><th>سعر البيع</th><th>الصلاحية</th><th>الإجمالي</th></tr></thead>
-            <tbody>
-              {open.lines.map((l, k) => (
-                <tr key={k}>
-                  <td style={{ minWidth: 140 }}>{l.name}</td><td className="num">{formatQty(l.qty_milli, false)} {l.unit_name}</td><td className="num">{formatMoney(l.unit_cost_minor)}</td>
-                  <td className="num">{l.sell_price_minor === null ? "—" : `${formatMoney(l.sell_price_minor)}${l.sell_unit_name && l.sell_unit_name !== l.unit_name ? ` / ${l.sell_unit_name}` : ""}`}</td>
-                  <td className="num">{l.expiry_date ? date(l.expiry_date) : "—"}</td>
-                  <td className="num">{formatMoney(l.total_minor)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="row"><span className="muted">الدفع: {INVOICE_METHOD[open.payment_method] ?? "—"}</span><span className="spacer" /><b>الإجمالي</b><b className="num">{formatMoney(open.total_minor)}</b></div>
-        </Modal>
-      )}
+      {open && <PurchaseDetail call={call} data={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
-interface Entry { at: string; type: "invoice" | "payment"; ref: string; amount_minor: number; balance_minor: number }
 
 function Suppliers({ call, list, reload }: { call: Call; list: Supplier[]; reload: () => Promise<unknown> }) {
   const [edit, setEdit] = useState<{ id?: string; name: string; phone: string; note: string } | null>(null);
   const [pay, setPay] = useState<{ s: Supplier; amount: string; method: keyof typeof METHOD; bankId?: string | null } | null>(null);
   const banks = useBanks(call);
-  const [statement, setStatement] = useState<{ supplier: Supplier; entries: Entry[] } | null>(null);
+  const [file, setFile] = useState<Supplier | null>(null);
+  const [shop, setShop] = useState<{ name: string; settings: ShopSettings } | null>(null);
+  useEffect(() => void call<{ name: string; settings: unknown }>("/settings").then((r) => setShop({ name: r.name, settings: readShopSettings(r.settings) })).catch(() => undefined), [call]);
   const [error, setError] = useState<string | null>(null);
   const owed = list.reduce((a, s) => a + Math.max(s.balance_minor, 0), 0);
 
@@ -364,7 +350,7 @@ function Suppliers({ call, list, reload }: { call: Call; list: Supplier[]; reloa
                 <td><span className={s.balance_minor > 0 ? "badge off" : ""}><span className="num">{formatMoney(s.balance_minor)}</span></span></td>
                 <td className="row">
                   <button onClick={() => setPay({ s, amount: String(Math.max(s.balance_minor, 0) / 1000), method: "cash" })} disabled={s.balance_minor <= 0}>تسديد</button>
-                  <button onClick={async () => setStatement(await call(`/suppliers/${s.id}/statement`))}>كشف حساب</button>
+                  <button onClick={() => setFile(s)}>📒 كشف حساب وفواتير</button>
                   <button onClick={() => setEdit({ id: s.id, name: s.name, phone: s.phone ?? "", note: s.note ?? "" })}>تعديل</button>
                 </td>
               </tr>
@@ -403,23 +389,9 @@ function Suppliers({ call, list, reload }: { call: Call; list: Supplier[]; reloa
         </Modal>
       )}
 
-      {statement && (
-        <Modal title={`كشف حساب: ${statement.supplier.name}`} onClose={() => setStatement(null)}>
-          <table>
-            <thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th><th>الرصيد</th></tr></thead>
-            <tbody>
-              {statement.entries.map((e, i) => (
-                <tr key={i}>
-                  <td className="num">{date(e.at)}</td>
-                  <td>{e.type === "invoice" ? "فاتورة شراء" : "تسديد"} <span className="muted num">{e.type === "payment" ? METHOD[e.ref as keyof typeof METHOD] ?? (e.ref === "bank" ? "تحويل مصرفي" : e.ref) : e.ref}</span></td>
-                  <td className="num">{formatMoney(e.amount_minor)}</td>
-                  <td className="num">{formatMoney(e.balance_minor)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="row"><b>علينا حالياً</b><span className="spacer" /><b className="num">{formatMoney(statement.supplier.balance_minor)}</b></div>
-        </Modal>
+      {file && (
+        <CustomerFile key={`${file.id}-${file.balance_minor}`} party="supplier" call={call} shop={shop} onClose={() => setFile(null)}
+          customer={{ id: file.id, name: file.name, phone: file.phone, balanceMinor: file.balance_minor, creditLimitMinor: null, active: file.active }} />
       )}
     </div>
   );

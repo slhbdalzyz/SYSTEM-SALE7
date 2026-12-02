@@ -3,6 +3,16 @@ import { DEFAULT_DEBT_MESSAGE, DEFAULT_INVOICE_MESSAGE } from "./whatsapp";
 import { tillLayoutSchema } from "./tillLayout";
 
 const text = (max: number) => z.string().trim().max(max).default("");
+/** A small picture kept in the settings as a data: URL (a logo, a stamp, a signature). */
+const image = z.string().max(200_000).refine((s) => s === "" || /^data:image\/(png|jpeg|webp);base64,/.test(s), "صورة غير صالحة").default("");
+/** The looks an A4/A5 invoice can have. */
+export const INVOICE_TEMPLATES = ["classic", "modern", "simple"] as const;
+export type InvoiceTemplate = (typeof INVOICE_TEMPLATES)[number];
+export const INVOICE_TEMPLATE_LABELS: Record<InvoiceTemplate, string> = { classic: "كلاسيكي", modern: "عصري", simple: "بسيط" };
+/** The sizes an invoice comes in: the 80 mm roll, or an A5 / A4 sheet. */
+export const INVOICE_SIZES = ["roll", "A5", "A4"] as const;
+export type InvoiceSize = (typeof INVOICE_SIZES)[number];
+export const INVOICE_SIZE_LABELS: Record<InvoiceSize, string> = { roll: "80 مم", A5: "A5", A4: "A4" };
 
 /** Libyan notes and coins, in dinars, for counting the drawer note by note. */
 export const DEFAULT_NOTES = [50, 20, 10, 5, 1, 0.5, 0.25];
@@ -107,7 +117,7 @@ export const shopSettingsSchema = z.object({
   taxNumber: text(60),
   commercialReg: text(60),
   /** A small image as a data: URL, printed at the top of the receipt. */
-  logo: z.string().max(200_000).refine((s) => s === "" || /^data:image\/(png|jpeg|webp);base64,/.test(s), "صورة غير صالحة").default(""),
+  logo: image,
   bank: z.object({
     name: text(80),
     branch: text(80),
@@ -129,6 +139,34 @@ export const shopSettingsSchema = z.object({
     showCashier: z.boolean().default(true),
     showSavings: z.boolean().default(true),
     copies: z.number().int().min(1).max(3).default(1),
+    /** What the paper is called: «فاتورة مبيعات», «فاتورة ضريبية», «إيصال»… Empty: the usual title. */
+    title: text(40),
+    /** Terms, a return policy, a guarantee note: printed under the invoice. */
+    terms: text(400),
+    /** The look of A4/A5 invoices. */
+    template: z.enum(INVOICE_TEMPLATES).default("classic").catch("classic"),
+    /** The shop's colour on A4/A5 (the "modern" look uses it most). */
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#0f766e").catch("#0f766e"),
+    /** The columns of the items table, on paper and on the roll. */
+    columns: z.object({
+      lineNo: z.boolean().default(true),
+      unit: z.boolean().default(true),
+      code: z.boolean().default(false),
+      lineDiscount: z.boolean().default(true),
+      tax: z.boolean().default(false),
+    }).default({}),
+    /** «فقط مائة وخمسون دينار لا غير» under the total. */
+    amountInWords: z.boolean().default(true),
+    /** A QR code at the bottom of the roll that opens the invoice on the customer's phone. */
+    qr: z.boolean().default(true),
+    /** The shop's stamp and the owner's signature (data: URLs), at the bottom of A4/A5 invoices. */
+    stamp: image,
+    signature: image,
+    /** The size the invoice goes on WhatsApp in, and the size the office prints in. */
+    whatsappSize: z.enum(INVOICE_SIZES).default("roll").catch("roll"),
+    officeSize: z.enum(INVOICE_SIZES).default("A4").catch("A4"),
+    /** WhatsApp: a link to the invoice, or the invoice itself as a PDF file. */
+    whatsappAs: z.enum(["link", "pdf"]).default("link").catch("link"),
   }).default({}),
   /** The messages sent on WhatsApp; {shop} {number} {total} {link} {name} {balance} are filled in. */
   whatsapp: z.object({

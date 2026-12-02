@@ -23,11 +23,12 @@ import { ReturnDialog, type ReturnDone } from "./ReturnDialog";
 import { PrinterDialog } from "../hardware/PrinterDialog";
 import { openCustomerDisplay, openDrawer, printReceipt } from "../hardware/printer";
 import { displaySender } from "../display/channel";
-import { sendInvoice } from "../whatsapp";
+import { SendInvoiceDialog } from "./SendInvoice";
 import { nonCash, shiftReport, zText } from "./shiftReport";
 import { CloseShiftDialog, type CloseResult, type OpenThings } from "./closeShift";
 import { ProductGrid } from "./ProductGrid";
 import { printPage } from "../hardware/pageInvoice";
+import { ItemsTab } from "../admin/CustomerFile";
 import { loadPrinterSettings } from "../hardware/printer";
 import { CameraScanner, hasCamera } from "../hardware/CameraScanner";
 import { QuickPad, visibleKeys } from "./quickpad";
@@ -1313,15 +1314,8 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
         />
       )}
       {dialog?.kind === "wa" && receipt?.sale && (
-        <WaDialog
-          initial={receipt.customerPhone ?? ""}
-          onClose={() => { setDialog(null); focusScan(); }}
-          onSend={(phone) => {
-            sendInvoice({ shopName: shop?.name ?? device?.storeName ?? "", settings: shop?.settings, saleId: receipt.sale!.id, number: receipt.sale!.number, totalMinor: receipt.sale!.totalMinor, phone });
-            setDialog(null);
-            focusScan();
-          }}
-        />
+        <SendInvoiceDialog receipt={receipt} shopName={shop?.name ?? device?.storeName ?? ""} settings={shop?.settings} initialPhone={receipt.customerPhone ?? ""}
+          onClose={() => { setDialog(null); focusScan(); }} />
       )}
       {dialog?.kind === "keys" && (
         <Modal title="⌨️ اختصارات لوحة المفاتيح" onClose={() => { setDialog(null); focusScan(); }}>
@@ -1557,6 +1551,7 @@ function withCredit(ps: { method: PaymentMethod; amountMinor: number }[], credit
 }
 
 function CustomerBox({ c, rules, onClear }: { c: CatalogCustomer; rules: LoyaltySettings | null; onClear: () => void }) {
+  const [bought, setBought] = useState(false);
   const room = creditRoom(c);
   const limit = c.creditLimitMinor;
   const pct = limit ? Math.min(100, Math.round((c.balanceMinor / limit) * 100)) : 0;
@@ -1571,22 +1566,15 @@ function CustomerBox({ c, rules, onClear }: { c: CatalogCustomer; rules: Loyalty
         <div className="cust-bar"><i style={{ width: `${pct}%` }} /></div>
         <div className="line"><span>{level === "over" ? "⛔ وصل الحد، ما يقدرش يشري بالآجل" : level === "near" ? "⚠️ قرّب من الحد" : "يقدر ياخذ بالآجل"}</span><b className="num">{formatMoney(room ?? 0)}</b></div>
       </>}
+      <button className="cust-bought" onClick={() => setBought(true)}>🔎 خذاه قبل؟</button>
+      {bought && (
+        <Modal title={`🔎 شن خذا ${c.name} قبل؟`} onClose={() => setBought(false)} wide>
+          <ItemsTab call={(path, opts) => api(path, { ...opts, token: session.staffToken })} customerId={c.id} autoFocus />
+          <div className="row"><span className="spacer" /><button onClick={() => setBought(false)}>إغلاق</button></div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 /** Asks the customer's WhatsApp number (or leaves it empty to pick the chat in WhatsApp). */
-function WaDialog({ initial, onSend, onClose }: { initial: string; onSend: (phone: string) => void; onClose: () => void }) {
-  const [phone, setPhone] = useState(initial);
-  return (
-    <Modal title="📲 إرسال الفاتورة على الواتساب" onClose={onClose}>
-      <label>
-        رقم واتساب الزبون
-        <input className="num" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="09xxxxxxxx" autoFocus
-          onKeyDown={(e) => e.key === "Enter" && onSend(phone)} />
-      </label>
-      <div className="muted">الواتساب يفتح والرسالة مكتوبة فيها رابط الفاتورة، وانت تضغط إرسال. لو تخليه فاضي تختار المحادثة من الواتساب.</div>
-      <div className="row"><span className="spacer" /><button onClick={onClose}>إلغاء</button><button className="primary" onClick={() => onSend(phone)}>فتح الواتساب</button></div>
-    </Modal>
-  );
-}

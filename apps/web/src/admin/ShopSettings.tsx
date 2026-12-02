@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { fillTemplate, formatMoney, readShopSettings, type SaleInput, type ShopSettings as Settings } from "@pos/shared";
+import { INVOICE_SIZES, INVOICE_SIZE_LABELS, INVOICE_TEMPLATES, INVOICE_TEMPLATE_LABELS, fillTemplate, formatMoney, readShopSettings, type InvoiceSize, type SaleInput, type ShopSettings as Settings } from "@pos/shared";
 import type { Call } from "./Admin";
 import { Receipt, type ReceiptData } from "../pos/Receipt";
 import { PrinterSetup } from "../hardware/PrinterDialog";
+import { SheetPreview } from "../hardware/SheetPreview";
 
-/** Shrinks a picked image to a small logo (at most 360 px wide) as a data: URL. */
+/** Shrinks a picked image (a logo, a stamp, a signature) to at most 360 px wide, as a data: URL. */
 async function toLogo(file: File): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
@@ -30,12 +31,12 @@ async function toLogo(file: File): Promise<string> {
 
 const SAMPLE_ID = "00000000-0000-4000-8000-000000000000";
 const sample = (): SaleInput => ({
-  id: SAMPLE_ID, number: "A-000123", createdAt: new Date().toISOString(), invoiceDiscountMinor: 0, totalMinor: 9500,
+  id: SAMPLE_ID, number: "A-000123", createdAt: new Date().toISOString(), invoiceDiscountMinor: 0, totalMinor: 14500,
   lines: [
-    { productId: SAMPLE_ID, unitId: SAMPLE_ID, name: "بيبسي علبة", qtyMilli: 3000, priceMinor: 1500, discountMinor: 0, promoMinor: 500, offerName: "عرض الصيف", taxBp: 0 },
-    { productId: SAMPLE_ID, unitId: SAMPLE_ID, name: "رز بسمتي 5 كيلو", qtyMilli: 1000, priceMinor: 5500, discountMinor: 0, promoMinor: 0, taxBp: 0 },
+    { productId: SAMPLE_ID, unitId: SAMPLE_ID, name: "بيبسي علبة", unitName: "علبة", code: "6281234567890", qtyMilli: 3000, priceMinor: 1500, discountMinor: 0, promoMinor: 500, offerName: "عرض الصيف", taxBp: 0 },
+    { productId: SAMPLE_ID, unitId: SAMPLE_ID, name: "رز بسمتي 5 كيلو", unitName: "كيس", code: "6289876543210", qtyMilli: 2000, priceMinor: 5500, discountMinor: 500, promoMinor: 0, taxBp: 0 },
   ],
-  payments: [{ method: "cash", amountMinor: 10000 }],
+  payments: [{ method: "cash", amountMinor: 20000 }],
 });
 
 function Check({ on, set, children }: { on: boolean; set: (v: boolean) => void; children: ReactNode }) {
@@ -57,6 +58,7 @@ export function ShopSettings({ call, storeName, onSaved, openAlerts }: { call: C
   const [saved, setSaved] = useState("");
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [previewSize, setPreviewSize] = useState<InvoiceSize>("roll");
 
   useEffect(() => {
     call<{ name: string; settings: Settings }>("/settings")
@@ -107,7 +109,32 @@ export function ShopSettings({ call, storeName, onSaved, openAlerts }: { call: C
     }
   }
 
-  const preview: ReceiptData = { storeName, deviceName: "كاشير 1", cashierName: "أحمد", shop: { name: name || storeName, settings: s }, sale: sample(), changeMinor: 500 };
+  async function pickImage(key: "stamp" | "signature", f: File | undefined) {
+    if (!f) return;
+    try {
+      rc({ [key]: await toLogo(f) });
+    } catch (e) {
+      setMsg({ text: (e as Error).message, bad: true });
+    }
+  }
+
+  const preview: ReceiptData = { storeName, deviceName: "كاشير 1", cashierName: "أحمد", customerName: "محمد علي", shop: { name: name || storeName, settings: s }, sale: sample(), changeMinor: 5500 };
+  const cols = (patch: Partial<Settings["receipt"]["columns"]>) => rc({ columns: { ...s.receipt.columns, ...patch } });
+  const sizeSeg = (value: InvoiceSize, set: (v: InvoiceSize) => void, label: string) => (
+    <div className="seg" role="group" aria-label={label}>
+      {INVOICE_SIZES.map((z) => <button key={z} type="button" className={value === z ? "active" : ""} onClick={() => set(z)}>{INVOICE_SIZE_LABELS[z]}</button>)}
+    </div>
+  );
+  const imageBox = (key: "stamp" | "signature", label: string) => (
+    <div className="row logo-row">
+      <div className="logo-box">{s.receipt[key] ? <img src={s.receipt[key]} alt={label} /> : <span className="muted">بدون {label}</span>}</div>
+      <label className="button">
+        {key === "stamp" ? "🔵" : "✍️"} {s.receipt[key] ? `تغيير ${label}` : `رفع ${label}`}
+        <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => void pickImage(key, e.target.files?.[0])} />
+      </label>
+      {s.receipt[key] && <button className="danger" onClick={() => rc({ [key]: "" })}>شيل {label}</button>}
+    </div>
+  );
 
   return (
     <div className="stack settings-page">
@@ -171,10 +198,62 @@ export function ShopSettings({ call, storeName, onSaved, openAlerts }: { call: C
           </label>
           {s.receipt.copies > 1 && <div className="hint">النسخ بعد الأولى يتكتب فوقها «نسخة»، والدرج يفتح مرة وحدة بس.</div>}
           {s.receipt.showBank && !s.bank.accountNumber && !s.bank.iban && <div className="notice">عبّي رقم الحساب أو الـIBAN فوق عشان يطلع في الفاتورة.</div>}
+
+          <b className="sub-head">📝 العنوان والشروط</b>
+          <div className="form-grid">
+            {field("عنوان الفاتورة", s.receipt.title, (v) => rc({ title: v }), { max: 40, ph: "فاتورة (مثلاً: فاتورة مبيعات، فاتورة ضريبية)" })}
+            <label style={{ gridColumn: "1 / -1" }}>
+              الشروط أو سياسة الاسترجاع
+              <textarea rows={3} value={s.receipt.terms} maxLength={400} onChange={(e) => rc({ terms: e.target.value })} placeholder="مثلاً: البضاعة المباعة ترجع خلال 3 أيام بالفاتورة وبحالتها" />
+            </label>
+          </div>
+
+          <b className="sub-head">📋 أعمدة الأصناف</b>
+          <div className="checks">
+            <Check on={s.receipt.columns.lineNo} set={(v) => cols({ lineNo: v })}>رقم السطر</Check>
+            <Check on={s.receipt.columns.unit} set={(v) => cols({ unit: v })}>الوحدة</Check>
+            <Check on={s.receipt.columns.code} set={(v) => cols({ code: v })}>الكود / الباركود</Check>
+            <Check on={s.receipt.columns.lineDiscount} set={(v) => cols({ lineDiscount: v })}>خصم الصنف</Check>
+            <Check on={s.receipt.columns.tax} set={(v) => cols({ tax: v })}>الضريبة</Check>
+            <Check on={s.receipt.amountInWords} set={(v) => rc({ amountInWords: v })}>المبلغ بالحروف</Check>
+            <Check on={s.receipt.qr} set={(v) => rc({ qr: v })}>رمز QR يفتح الفاتورة</Check>
+          </div>
+
+          <b className="sub-head">🎨 شكل A4 و A5</b>
+          <label className="row" style={{ color: "var(--ink)" }}>
+            القالب
+            <div className="seg" role="group" aria-label="القالب">
+              {INVOICE_TEMPLATES.map((k) => <button key={k} type="button" className={s.receipt.template === k ? "active" : ""} onClick={() => rc({ template: k })}>{INVOICE_TEMPLATE_LABELS[k]}</button>)}
+            </div>
+          </label>
+          <label className="row" style={{ color: "var(--ink)" }}>
+            لون المحل
+            <input type="color" value={s.receipt.color} onChange={(e) => rc({ color: e.target.value })} aria-label="لون المحل" style={{ width: 56, padding: 2 }} />
+            {["#0f766e", "#1d4ed8", "#7c3aed", "#b91c1c", "#c2410c", "#334155"].map((c) => (
+              <button key={c} type="button" className="swatch" style={{ background: c }} aria-label={c} onClick={() => rc({ color: c })} />
+            ))}
+          </label>
+          {imageBox("stamp", "الختم")}
+          {imageBox("signature", "التوقيع")}
+          <span className="muted small">الختم والتوقيع يطلعوا تحت فواتير A4 و A5. الأفضل صورة بخلفية بيضاء أو شفافة.</span>
+
+          <b className="sub-head">📐 المقاس الافتراضي</b>
+          <div className="size-defaults">
+            <span>الواتساب</span>{sizeSeg(s.receipt.whatsappSize, (v) => rc({ whatsappSize: v }), "مقاس الواتساب")}
+            <span>تنبعت</span>
+            <div className="seg" role="group" aria-label="كيف تنبعت">
+              <button type="button" className={s.receipt.whatsappAs === "link" ? "active" : ""} onClick={() => rc({ whatsappAs: "link" })}>🔗 رابط</button>
+              <button type="button" className={s.receipt.whatsappAs === "pdf" ? "active" : ""} onClick={() => rc({ whatsappAs: "pdf" })}>📄 ملف PDF</button>
+            </div>
+            <span>طباعة المكتب</span>{sizeSeg(s.receipt.officeSize, (v) => rc({ officeSize: v }), "مقاس طباعة المكتب")}
+          </div>
+          <span className="muted small">طباعة الكاشير تمشي على طابعة كل جهاز (من «🖨️ الطابعات» تحت). والكاشير يقدر يغيّر المقاس وقت الإرسال.</span>
         </div>
         <div className="receipt-preview" aria-label="معاينة الفاتورة">
-          <small className="muted">معاينة</small>
-          <Receipt data={preview} preview />
+          <div className="seg" role="group" aria-label="مقاس المعاينة">
+            {INVOICE_SIZES.map((z) => <button key={z} type="button" className={previewSize === z ? "active" : ""} onClick={() => setPreviewSize(z)}>{INVOICE_SIZE_LABELS[z]}</button>)}
+          </div>
+          {previewSize === "roll" ? <Receipt data={preview} preview /> : <SheetPreview data={preview} size={previewSize} width={300} />}
         </div>
       </section>
 
