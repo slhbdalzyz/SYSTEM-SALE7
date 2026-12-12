@@ -97,23 +97,24 @@ export async function countRoutes(app: FastifyInstance) {
     const books = seesBooks(req.user.role) || !c.blind;
     const lines = (await app.db.query(
       `SELECT l.product_id, p.name, p.is_weighted, l.counted_milli, l.damaged_milli, l.counted_at, u.name AS counted_by_name,
-              COALESCE(l.system_milli, ${BOOKS_AT}) AS system_milli, p.cost_minor, ${BASE_PRICE} AS price_minor
+              COALESCE(l.system_milli, ${BOOKS_AT}) AS system_milli, p.cost_minor, ${BASE_PRICE} AS price_minor, cat.name AS category
          FROM stock_count_lines l JOIN products p ON p.id = l.product_id LEFT JOIN users u ON u.id = l.counted_by
+         LEFT JOIN categories cat ON cat.id = p.category_id
         WHERE l.count_id = $1 ORDER BY l.counted_at DESC`,
       [id, c.store_id],
     )).rows.map((l) => {
       const counted = Number(l.counted_milli), damaged = Number(l.damaged_milli), system = Number(l.system_milli);
-      const base = { product_id: l.product_id, name: l.name, is_weighted: l.is_weighted, counted_milli: counted, damaged_milli: damaged, counted_at: l.counted_at, counted_by_name: l.counted_by_name, cost_minor: Number(l.cost_minor), price_minor: Number(l.price_minor) };
+      const base = { product_id: l.product_id, name: l.name, category: (l.category as string | null) ?? null, is_weighted: l.is_weighted, counted_milli: counted, damaged_milli: damaged, counted_at: l.counted_at, counted_by_name: l.counted_by_name, cost_minor: Number(l.cost_minor), price_minor: Number(l.price_minor) };
       return books ? { ...base, system_milli: system, diff_milli: counted + damaged - system } : { ...base, system_milli: null, diff_milli: null };
     });
     const left = (await app.db.query(
-      `SELECT p.id AS product_id, p.name, p.is_weighted,
+      `SELECT p.id AS product_id, p.name, p.is_weighted, cat.name AS category,
               (SELECT COALESCE(sum(m.qty_milli), 0) FROM stock_movements m WHERE m.product_id = p.id AND m.store_id = $3)::bigint AS system_milli, p.cost_minor
-         FROM products p
+         FROM products p LEFT JOIN categories cat ON cat.id = p.category_id
         WHERE ${SCOPE} AND NOT EXISTS (SELECT 1 FROM stock_count_lines l WHERE l.count_id = $4 AND l.product_id = p.id)
         ORDER BY p.name LIMIT 2000`,
       [req.user.tid, c.category_id, c.store_id, id],
-    )).rows.map((p) => ({ product_id: p.product_id, name: p.name, is_weighted: p.is_weighted, system_milli: books ? Number(p.system_milli) : null, cost_minor: Number(p.cost_minor) }));
+    )).rows.map((p) => ({ product_id: p.product_id, name: p.name, category: (p.category as string | null) ?? null, is_weighted: p.is_weighted, system_milli: books ? Number(p.system_milli) : null, cost_minor: Number(p.cost_minor) }));
     let totals = null;
     if (books) {
       const v = (l: { diff_milli: number | null; cost_minor: number }) => Math.round(((l.diff_milli ?? 0) * l.cost_minor) / 1000);

@@ -541,3 +541,28 @@ describe("a supplier's statement on paper", async () => {
     expect(html).not.toContain("توقيع العميل");
   });
 });
+
+describe("a count as a spreadsheet", async () => {
+  const { countSheetRows } = await import("../src/admin/countExport");
+  it("lists counted items with their difference and value, then what was not counted, then the totals", () => {
+    const at = "2026-12-25T09:00:00.000Z";
+    const rows = countSheetRows({
+      note: "جرد آخر السنة", created_at: at, applied_at: null, categoryName: null,
+      lines: [
+        { name: "زيت 4 لتر", category: "زيوت", system_milli: 10000, counted_milli: 8000, damaged_milli: 1000, diff_milli: -1000, cost_minor: 45000, counted_by_name: "منى", counted_at: at },
+        { name: "فلتر", category: "فلاتر", system_milli: 3000, counted_milli: 5000, damaged_milli: 0, diff_milli: 2000, cost_minor: 12500, counted_by_name: null, counted_at: at },
+      ],
+      left: [{ name: "شحم", category: "زيوت", system_milli: 2000, cost_minor: 7000 }],
+      totals: { shortMinor: -45000, overMinor: 25000, damagedMinor: 45000, countedCostMinor: 460000, countedPriceMinor: 600000, leftCostMinor: 14000 },
+    });
+    expect(rows[0][0]).toBe("الصنف");
+    // By department, then name: زيوت (zay) comes before فلاتر (fa).
+    expect(rows[1].slice(0, 9)).toEqual(["زيت 4 لتر", "زيوت", 10, 8, 1, -1, 45, -45, 360]);
+    expect(rows[2].slice(0, 9)).toEqual(["فلتر", "فلاتر", 3, 5, 0, 2, 12.5, 25, 62.5]);
+    expect(rows[4]).toEqual(["باقي ما تعدّش"]);
+    expect(rows[5].slice(0, 3)).toEqual(["شحم", "زيوت", 2]);
+    expect(rows.find((r) => r[0] === "الناقص")?.[7]).toBe(-45);
+    expect(rows.find((r) => r[0] === "قيمة المعدود بالتكلفة")?.[8]).toBe(460);
+    expect(String(rows.at(-1)?.[0])).toContain("لسه ما تطبّقش");
+  });
+});
