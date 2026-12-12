@@ -1548,6 +1548,25 @@ describe("pro pack: counts, variants, quick keys, two-step sign-in, audit and er
     expect((await call("POST", `/counts/${c2.id}/cancel`, t)).body.ok).toBe(true);
   });
 
+  it("lists what to fix before a count: no quantity, no cost, below zero, no barcode", async () => {
+    const soap = (await call("POST", "/products", t, { name: "صابون بدون سعر", units: [{ name: "حبة", priceMinor: 2000, isBase: true }] })).body.id;
+    const gel = (await call("POST", "/products", t, { name: "جل", costMinor: 3000, units: [{ name: "حبة", priceMinor: 4500, isBase: true, barcodes: ["7770000000024"] }] })).body.id;
+    expect((await call("POST", "/stock/adjust", t, { storeId: store, productId: gel, qtyMilli: -2000, reason: "بيع قبل التوريد" })).status).toBe(200);
+    const r = await call("GET", `/counts/precheck?storeId=${store}`, t);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const ids = (k: string) => r.body[k].map((x: { product_id: string }) => x.product_id);
+    expect(ids("neverStocked")).toContain(soap);
+    expect(ids("neverStocked")).not.toContain(item);
+    expect(ids("noCost")).toContain(soap);
+    expect(ids("noCost")).not.toContain(gel);
+    expect(ids("noBarcode")).toContain(soap);
+    expect(ids("noBarcode")).not.toContain(gel);
+    expect(r.body.negative.find((x: { product_id: string }) => x.product_id === gel)).toMatchObject({ name: "جل", stock_milli: -2000, cost_minor: 3000 });
+    expect(r.body.items).toBeGreaterThanOrEqual(3);
+    // Another shop's store is not there to check.
+    expect((await call("GET", `/counts/precheck?storeId=${store}`, owner)).status).toBe(404);
+  });
+
   it("asks for an authenticator code once two-step sign-in is on", async () => {
     const { totpCode } = await import("@pos/shared");
     const s = (await call("POST", "/auth/2fa/setup", t)).body;

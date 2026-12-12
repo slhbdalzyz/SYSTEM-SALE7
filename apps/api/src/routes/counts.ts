@@ -40,6 +40,38 @@ export async function countRoutes(app: FastifyInstance) {
     )).rows;
   });
 
+  /**
+   * Before a count: what in the store's items would make the count wrong or slow. Items never
+   * given a quantity (the count will set them), items with no purchase price (their shortage and
+   * their value come out as zero), items below zero (more went out than the books ever had in)
+   * and items with no barcode (they can only be found by name).
+   */
+  app.get("/counts/precheck", managers, async (req) => {
+    const q = z.object({ storeId: z.string().uuid(), categoryId: z.string().uuid().optional() }).parse(req.query);
+    if (!(await app.db.query(`SELECT 1 FROM stores WHERE id = $1 AND tenant_id = $2`, [q.storeId, req.user.tid])).rowCount) throw new HttpError(404, "الفرع غير موجود");
+    const rows = (await app.db.query(
+      `SELECT p.id AS product_id, p.name, p.is_weighted, p.cost_minor, cat.name AS category,
+              EXISTS (SELECT 1 FROM stock_movements m WHERE m.product_id = p.id AND m.store_id = $3) AS moved,
+              (SELECT COALESCE(sum(m.qty_milli), 0) FROM stock_movements m WHERE m.product_id = p.id AND m.store_id = $3)::bigint AS stock_milli,
+              EXISTS (SELECT 1 FROM barcodes b JOIN product_units u ON u.id = b.unit_id WHERE u.product_id = p.id) AS has_barcode
+         FROM products p LEFT JOIN categories cat ON cat.id = p.category_id
+        WHERE ${SCOPE}
+        ORDER BY cat.name NULLS LAST, p.name`,
+      [req.user.tid, q.categoryId ?? null, q.storeId],
+    )).rows;
+    const item = (r: (typeof rows)[number]) => ({
+      product_id: r.product_id as string, name: r.name as string, category: (r.category as string | null) ?? null,
+      is_weighted: r.is_weighted as boolean, cost_minor: Number(r.cost_minor), stock_milli: Number(r.stock_milli),
+    });
+    return {
+      items: rows.length,
+      neverStocked: rows.filter((r) => !r.moved).map(item),
+      noCost: rows.filter((r) => Number(r.cost_minor) <= 0).map(item),
+      negative: rows.filter((r) => Number(r.stock_milli) < 0).map(item),
+      noBarcode: rows.filter((r) => !r.has_barcode).map(item),
+    };
+  });
+
   app.post("/counts", managers, async (req) => {
     const b = z.object({
       storeId: z.string().uuid(), note: z.string().trim().max(200).optional(),

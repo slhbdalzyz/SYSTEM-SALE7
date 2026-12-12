@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, formatQty, toMinor, type CatalogProduct } from "@pos/shared";
 import type { Call } from "./Admin";
 import { CameraScanner, hasCamera } from "../hardware/CameraScanner";
+import { PreCount } from "./PreCount";
 
 interface CountRow {
   id: string; status: "open" | "applied" | "cancelled"; note: string | null; created_at: string; applied_at: string | null;
@@ -93,6 +94,7 @@ export function Counts({ call, storeId, canApply }: { call: Call; storeId: strin
         </div>
       )}
       {error && <div className="error">{error}</div>}
+      {!form && <PreCount call={call} storeId={storeId} />}
       <div className="card" style={{ padding: 0, overflow: "auto" }}>
         <table>
           <thead><tr><th>الجرد</th><th>بدأه</th><th>الأصناف</th><th>الحالة</th><th /></tr></thead>
