@@ -1108,6 +1108,23 @@ describe("period and stock reports", () => {
     expect(r.costValueMinor).toBe(r.byCategory.reduce((a: number, c: { costValueMinor: number }) => a + c.costValueMinor, 0));
     expect(r.retailValueMinor).toBeGreaterThanOrEqual(r.costValueMinor);
   });
+
+  it("values the stock as it stood at the end of a day, item by item", async () => {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(new Date());
+    const now = (await call("GET", `/reports/inventory?storeId=${storeId}`, owner)).body;
+    const r = await call("GET", `/reports/inventory?storeId=${storeId}&at=${today}&lines=1`, owner);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.at).toBe(today);
+    expect(r.body.costValueMinor).toBe(now.costValueMinor);
+    expect(r.body.lines.length).toBeGreaterThan(0);
+    expect(r.body.lines.reduce((a: number, l: { costValueMinor: number }) => a + l.costValueMinor, 0)).toBe(r.body.costValueMinor);
+    expect(now.lines).toBeUndefined();
+    // Before the shop had any stock, nothing was on the shelves.
+    const before = (await call("GET", `/reports/inventory?storeId=${storeId}&at=2000-01-01&lines=1`, owner)).body;
+    expect(before.costValueMinor).toBe(0);
+    expect(before.lines).toEqual([]);
+    expect((await call("GET", `/reports/inventory?at=31-12-2026`, owner)).status).toBe(400);
+  });
 });
 
 describe("jobs, permissions and salaries", () => {
