@@ -1567,6 +1567,30 @@ describe("pro pack: counts, variants, quick keys, two-step sign-in, audit and er
     expect((await call("GET", `/counts/precheck?storeId=${store}`, owner)).status).toBe(404);
   });
 
+  it("takes what a phone counted without internet once it is back: counted once, as of when it was counted", async () => {
+    const c = (await call("POST", "/counts", t, { storeId: store, note: "بدون نت" })).body;
+    const started = new Date((await db.query(`SELECT created_at FROM stock_counts WHERE id = $1`, [c.id])).rows[0].created_at).getTime();
+    const entry = randomUUID();
+    const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+    const first = await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 2000, add: true, entryId: entry, countedAt: hourAgo });
+    expect(first.body).toEqual({ countedMilli: 2000, damagedMilli: 0 });
+    // The answer was lost, so the phone sends it again: nothing is added twice.
+    const again = await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 2000, add: true, entryId: entry, countedAt: hourAgo });
+    expect(again.body).toEqual({ countedMilli: 2000, damagedMilli: 0, repeated: true });
+    expect((await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 1000, add: true, entryId: randomUUID() })).body.countedMilli).toBe(3000);
+    // A time before the count began, or a phone clock in the future, is kept inside the count.
+    await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 3000, entryId: randomUUID(), countedAt: hourAgo });
+    let at = new Date((await db.query(`SELECT counted_at FROM stock_count_lines WHERE count_id = $1`, [c.id])).rows[0].counted_at).getTime();
+    expect(at).toBe(started);
+    await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 3000, countedAt: new Date(Date.now() + 86400_000).toISOString() });
+    at = new Date((await db.query(`SELECT counted_at FROM stock_count_lines WHERE count_id = $1`, [c.id])).rows[0].counted_at).getTime();
+    expect(at).toBeLessThanOrEqual(Date.now());
+    expect((await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 1, countedAt: "yesterday" })).status).toBe(400);
+    expect((await call("POST", `/counts/${c.id}/cancel`, t)).body.ok).toBe(true);
+    // A closed count takes nothing more, even from a phone that was offline.
+    expect((await call("PUT", `/counts/${c.id}/lines`, t, { productId: item, countedMilli: 1, entryId: randomUUID() })).status).toBe(400);
+  });
+
   it("asks for an authenticator code once two-step sign-in is on", async () => {
     const { totpCode } = await import("@pos/shared");
     const s = (await call("POST", "/auth/2fa/setup", t)).body;

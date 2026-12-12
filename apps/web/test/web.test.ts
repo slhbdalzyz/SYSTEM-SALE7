@@ -566,3 +566,40 @@ describe("a count as a spreadsheet", async () => {
     expect(String(rows.at(-1)?.[0])).toContain("لسه ما تطبّقش");
   });
 });
+
+describe("counting without internet", async () => {
+  const mem = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) },
+  });
+  const { flushQueue, readQueue, writeQueue, isOffline } = await import("../src/admin/countQueue");
+  const { ApiError } = await import("../src/api");
+  const entry = (name: string) => ({ entryId: name, productId: name, name, isWeighted: false, countedMilli: 1000, damagedMilli: 0, add: true, countedAt: "2026-12-25T09:00:00.000Z" });
+
+  it("sends what waited in order, keeps the rest while the internet is still down, and drops what the server turns down", async () => {
+    writeQueue("c1", [entry("a"), entry("b"), entry("c"), entry("d")]);
+    const sent: string[] = [];
+    let online = true;
+    const send = async (e: { name: string }) => {
+      if (!online) throw new ApiError(0, "لا يوجد اتصال بالسيرفر");
+      if (e.name === "b") throw new ApiError(400, "الجرد هذا مقفول");
+      sent.push(e.name);
+      if (e.name === "c") online = false;
+    };
+    const r = await flushQueue("c1", send);
+    expect(sent).toEqual(["a", "c"]);
+    expect(r).toEqual({ sent: 2, left: 1, refused: [{ name: "b", reason: "الجرد هذا مقفول" }] });
+    expect(readQueue("c1").map((e) => e.name)).toEqual(["d"]);
+    online = true;
+    expect(await flushQueue("c1", send)).toEqual({ sent: 1, left: 0, refused: [] });
+    expect(mem.has("count-queue:c1")).toBe(false);
+  });
+
+  it("tells no internet and a server that can't answer for now from a real refusal", () => {
+    expect(isOffline(new ApiError(0, ""))).toBe(true);
+    expect(isOffline(new ApiError(503, ""))).toBe(true);
+    expect(isOffline(new ApiError(400, ""))).toBe(false);
+    expect(isOffline(new Error("x"))).toBe(false);
+  });
+});

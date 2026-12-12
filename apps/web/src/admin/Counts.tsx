@@ -4,6 +4,7 @@ import type { Call } from "./Admin";
 import { CameraScanner, hasCamera } from "../hardware/CameraScanner";
 import { PreCount } from "./PreCount";
 import { downloadCount } from "./countExport";
+import { cacheJson, cachedJson, flushQueue, isOffline, readQueue, writeQueue, type CountEntry } from "./countQueue";
 
 interface CountRow {
   id: string; status: "open" | "applied" | "cancelled"; note: string | null; created_at: string; applied_at: string | null;
@@ -121,8 +122,12 @@ export function Counts({ call, storeId, canApply }: { call: Call; storeId: strin
 }
 
 function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: string; storeId: string; canApply: boolean; onBack: () => void }) {
-  const [d, setD] = useState<Detail | null>(null);
-  const [products, setProducts] = useState<CatalogProduct[]>([]);
+  // Opened without internet: what this phone saw last, until the server answers again.
+  const [d, setD] = useState<Detail | null>(() => cachedJson<Detail>(`count-detail:${id}`));
+  const [products, setProducts] = useState<CatalogProduct[]>(() => cachedJson<CatalogProduct[]>(`count-products:${storeId}`) ?? []);
+  const [queued, setQueued] = useState<CountEntry[]>(() => readQueue(id));
+  const [offline, setOffline] = useState(false);
+  const flushing = useRef(false);
   const [q, setQ] = useState("");
   const [pick, setPick] = useState<{ p: CatalogProduct; unit: { name: string; factorMilli: number } } | null>(null);
   const [qty, setQty] = useState("");
@@ -134,13 +139,40 @@ function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: s
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
   const qRef = useRef<HTMLInputElement>(null);
-  const load = () => call<Detail>(`/counts/${id}`).then(setD).catch((e) => setMsg({ text: (e as Error).message, bad: true }));
+  const load = (quiet = false) =>
+    call<Detail>(`/counts/${id}`)
+      .then((x) => { setD(x); setOffline(false); cacheJson(`count-detail:${id}`, x); })
+      .catch((e) => { if (isOffline(e)) setOffline(true); else if (!quiet) setMsg({ text: (e as Error).message, bad: true }); });
+  const send = (e: CountEntry) => call(`/counts/${id}/lines`, {
+    method: "PUT", body: { productId: e.productId, countedMilli: e.countedMilli, damagedMilli: e.damagedMilli, add: e.add, countedAt: e.countedAt, entryId: e.entryId },
+  });
+  /** Sends what this phone counted without internet, in the order it was counted. */
+  async function flush() {
+    if (flushing.current || !readQueue(id).length) return;
+    flushing.current = true;
+    try {
+      const r = await flushQueue(id, send);
+      setQueued(readQueue(id));
+      if (r.left) setOffline(true);
+      if (r.refused.length) setMsg({ text: `ما انحفظوش: ${r.refused.map((x) => `${x.name} (${x.reason})`).join("، ")}`, bad: true });
+      else if (r.sent) setMsg({ text: `✓ رجع النت وانبعث ${r.sent} صنف كان محفوظ في التلفون` });
+      if (r.sent || r.refused.length) await load(true);
+    } finally {
+      flushing.current = false;
+    }
+  }
   useEffect(() => {
-    void load();
-    void call<CatalogProduct[]>(`/products?storeId=${storeId}`).then((ps) => setProducts(ps.filter((p) => p.active)));
-    // Others may be counting on their phones too: keep the list fresh.
-    const t = setInterval(() => void call<Detail>(`/counts/${id}`).then(setD).catch(() => undefined), 20_000);
-    return () => clearInterval(t);
+    void flush().then(() => load());
+    void call<CatalogProduct[]>(`/products?storeId=${storeId}`).then((ps) => {
+      const active = ps.filter((p) => p.active);
+      setProducts(active);
+      cacheJson(`count-products:${storeId}`, active);
+    }).catch(() => undefined);
+    // Others may be counting on their phones too: keep the list fresh, and send what waited for the internet.
+    const t = setInterval(() => void flush().then(() => load(true)), 20_000);
+    const back = () => void flush();
+    window.addEventListener("online", back);
+    return () => { clearInterval(t); window.removeEventListener("online", back); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const matches = useMemo(() => {
@@ -169,17 +201,35 @@ function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: s
     const n = num(qty), b = num(bad);
     if (!(n >= 0) || !(b >= 0) || qty.trim() === "") return;
     const f = pick.unit.factorMilli / 1000;
-    try {
-      const r = await call<{ countedMilli: number; damagedMilli: number }>(`/counts/${id}/lines`, {
-        method: "PUT", body: { productId: pick.p.id, countedMilli: toMinor(n * f), damagedMilli: toMinor(b * f), add },
-      });
-      setMsg({ text: `✓ ${pick.p.name}: ${formatQty(r.countedMilli, pick.p.isWeighted)}${r.damagedMilli ? ` + ${formatQty(r.damagedMilli, pick.p.isWeighted)} تالف` : ""}` });
+    const entry: CountEntry = {
+      entryId: crypto.randomUUID(), productId: pick.p.id, name: pick.p.name, isWeighted: pick.p.isWeighted,
+      countedMilli: toMinor(n * f), damagedMilli: toMinor(b * f), add, countedAt: new Date().toISOString(),
+    };
+    const next = () => {
       setPick(null);
       setQty("");
       setBad("");
-      await load();
       setTimeout(() => qRef.current?.focus(), 0);
+    };
+    // Keep the phone's order: while earlier counts wait for the internet, this one waits behind them.
+    const keep = () => {
+      const q = [...readQueue(id), entry];
+      writeQueue(id, q);
+      setQueued(q);
+      setOffline(true);
+      setMsg({ text: `📴 ما فيش نت: ${entry.name} محفوظ في التلفون وينبعث لما يرجع النت` });
+      next();
+    };
+    if (readQueue(id).length) return keep();
+    try {
+      const r = await call<{ countedMilli: number; damagedMilli: number }>(`/counts/${id}/lines`, {
+        method: "PUT", body: { productId: entry.productId, countedMilli: entry.countedMilli, damagedMilli: entry.damagedMilli, add, countedAt: entry.countedAt, entryId: entry.entryId },
+      });
+      setMsg({ text: `✓ ${pick.p.name}: ${formatQty(r.countedMilli, pick.p.isWeighted)}${r.damagedMilli ? ` + ${formatQty(r.damagedMilli, pick.p.isWeighted)} تالف` : ""}` });
+      next();
+      await load();
     } catch (e) {
+      if (isOffline(e)) return keep();
       setMsg({ text: (e as Error).message, bad: true });
     }
   }
@@ -195,7 +245,7 @@ function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: s
     }
   }
 
-  if (!d) return <div className="muted">جاري التحميل…</div>;
+  if (!d) return <div className="muted">{offline ? "ما فيش نت، والجرد هذا ما تفتحش على التلفون هذا قبل. افتحه مرة والنت شغال، وبعدها يشتغل حتى لو طاح النت." : "جاري التحميل…"}</div>;
   const editable = d.status === "open";
   const off = d.lines.filter((l) => (l.diff_milli ?? 0) !== 0);
   const shown = view === "diff" ? off : d.lines;
@@ -215,6 +265,17 @@ function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: s
         {d.seesBooks && <button className="ghost no-print" onClick={() => downloadCount(d)}>⬇️ Excel</button>}
       </div>
       <div className="print-only muted">{day(d.created_at)}{d.applied_at ? ` — طُبّق ${day(d.applied_at)}` : ""}</div>
+      {(queued.length > 0 || offline) && (
+        <div className="card stack no-print">
+          <div className="row">
+            <b>📴 {offline ? "ما فيش نت" : "رجع النت"}</b>
+            <span className="muted">{queued.length ? `${queued.length} عدّة محفوظة في التلفون، تنبعث وحدها لما يرجع النت. كمّل عادي.` : "كمّل عادي: اللي تعدّه يتحفظ في التلفون لين يرجع النت."}</span>
+            <span className="spacer" />
+            {queued.length > 0 && <button onClick={() => void flush()}>ابعث الآن</button>}
+          </div>
+          {queued.length > 0 && <div className="muted" style={{ fontSize: ".85rem" }}>{queued.map((x) => `${x.name} ${x.add ? "+" : ""}${formatQty(x.countedMilli, x.isWeighted)}`).join(" · ")}</div>}
+        </div>
+      )}
 
       {editable && (
         <div className="card stack no-print">
@@ -321,7 +382,9 @@ function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: s
           <div className="row">
             <span className="spacer" />
             <button className="danger" onClick={() => void act("cancel", "نلغي الجرد هذا؟ المخزون ما يتغيرش.")}>إلغاء الجرد</button>
-            {canApply
+            {queued.length > 0
+              ? <span className="muted">فيه {queued.length} عدّة في التلفون لسه ما انبعثتش؛ التطبيق بعد ما تنبعث</span>
+              : canApply
               ? <button className="primary" onClick={() => void act("apply", `نطبّق الجرد؟ مخزون ${off.length} صنف يتصلح على اللي عدّيته${zeroMissing ? "، واللي ما تعدّش يصير صفر" : ""}.`)}>✓ تطبيق الجرد</button>
               : <span className="muted">التطبيق لصاحب المحل أو المدير</span>}
           </div>
