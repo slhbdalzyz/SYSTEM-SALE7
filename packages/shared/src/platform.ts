@@ -34,6 +34,7 @@ export const FEATURES = {
   offers: "العروض",
   counts: "جرد المخزون",
   ai_helper: "المساعد الذكي",
+  assistant: "ربط Claude و ChatGPT",
 } as const;
 export type Feature = keyof typeof FEATURES;
 export type FeatureMap = Partial<Record<Feature, boolean>>;
