@@ -1752,7 +1752,8 @@ describe("annual count and zakat", () => {
     await db.query(`INSERT INTO stock_movements (tenant_id, store_id, product_id, qty_milli, kind) SELECT tenant_id, $1, id, -2000, 'sale' FROM products WHERE id = $2`, [store, ids["أرز"]]);
     const d = (await call("GET", `/counts/${c.id}`, t)).body;
     const rice = d.lines.find((l: { name: string }) => l.name === "أرز");
-    expect(rice).toMatchObject({ system_milli: 10000, diff_milli: -1000, counted_by_name: "عامل الجرد" });
+    expect(rice).toMatchObject({ system_milli: 10000, diff_milli: -1000, counted_by_name: "عامل الجرد", category: "المواد الغذائية" });
+    expect(d.left[0]).toMatchObject({ name: "حليب", category: "المواد الغذائية" });
     expect(d.totals).toMatchObject({ shortMinor: -4000, overMinor: 0, damagedMinor: 4000, leftWithStock: 1, leftCostMinor: 8000 });
     expect((await call("POST", `/counts/${c.id}/apply`, clerk)).status).toBe(403);
     expect((await call("POST", `/counts/${c.id}/apply`, t, { zeroMissing: true })).body).toEqual({ items: 3, changed: 2, damaged: 1 });

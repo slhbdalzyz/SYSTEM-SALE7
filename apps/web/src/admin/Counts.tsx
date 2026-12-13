@@ -3,6 +3,7 @@ import { formatMoney, formatQty, toMinor, type CatalogProduct } from "@pos/share
 import type { Call } from "./Admin";
 import { CameraScanner, hasCamera } from "../hardware/CameraScanner";
 import { PreCount } from "./PreCount";
+import { downloadCount } from "./countExport";
 
 interface CountRow {
   id: string; status: "open" | "applied" | "cancelled"; note: string | null; created_at: string; applied_at: string | null;
@@ -211,6 +212,7 @@ function CountSheet({ call, id, storeId, canApply, onBack }: { call: Call; id: s
         <span className="spacer" />
         <span className="muted">{d.lines.length} معدود · {d.left.length} باقي{d.seesBooks ? ` · ${off.length} فيهم فرق` : ""}</span>
         {d.seesBooks && <button className="ghost no-print" onClick={printSheet}>🖨️ طباعة</button>}
+        {d.seesBooks && <button className="ghost no-print" onClick={() => downloadCount(d)}>⬇️ Excel</button>}
       </div>
       <div className="print-only muted">{day(d.created_at)}{d.applied_at ? ` — طُبّق ${day(d.applied_at)}` : ""}</div>
 
