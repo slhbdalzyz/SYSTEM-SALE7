@@ -55,6 +55,8 @@ writeFileSync(
     version: 3,
     routes: [
       { src: "^/api(/.*)?$", dest: "/api" },
+      // Where Claude, ChatGPT and other assistants look up how to sign in (they ask at the site's root).
+      { src: "^/\\.well-known/(oauth-protected-resource|oauth-authorization-server)(/.*)?$", dest: "/api" },
       { src: "^/assets/(.*)$", headers: { "cache-control": "public, max-age=31536000, immutable" }, continue: true },
       { handle: "filesystem" },
       // The app decides what to show from the URL (?app=platform, ?screen=display).
