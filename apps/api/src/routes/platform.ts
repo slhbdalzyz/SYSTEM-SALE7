@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import type { Db, Tx } from "../db";
 import { inTx } from "../db";
-import { shopHealth, verifyTotp, FEATURES, AI_PROVIDERS, type AiProvider } from "@pos/shared";
+import { shopHealth, verifyTotp, readAssistantConfig, FEATURES, AI_PROVIDERS, type AiProvider } from "@pos/shared";
 import { HttpError, platformGuard } from "../auth";
 import { forgetFeatures } from "../features";
 import { daysLeft, forgetTenant, graceDays, recordSubscriptionPayment, subState } from "../billing";
@@ -210,6 +210,14 @@ export async function platformRoutes(app: FastifyInstance) {
          FROM ai_usage WHERE day > (now() AT TIME ZONE 'Africa/Tripoli')::date - 30`,
     )).rows[0];
     out.ai_usage = { requests: u.requests, shops: u.shops, inputTokens: Number(u.in), outputTokens: Number(u.out), envKey: { claude: !!process.env.ANTHROPIC_API_KEY, gemini: !!process.env.GEMINI_API_KEY } };
+    out.assistant = readAssistantConfig(out.assistant);
+    const c = (await app.db.query(
+      `SELECT (SELECT count(DISTINCT tenant_id)::int FROM assistant_grants WHERE revoked_at IS NULL) AS shops,
+              (SELECT count(*)::int FROM assistant_calls WHERE at > now() - interval '30 days') AS calls,
+              (SELECT count(DISTINCT tenant_id)::int FROM assistant_calls WHERE at > now() - interval '30 days') AS active,
+              (SELECT count(*)::int FROM tenants WHERE assistant_until > now()) AS addons`,
+    )).rows[0];
+    out.assistant_usage = { connectedShops: c.shops, activeShops: c.active, calls30: c.calls, paidAddons: c.addons };
     return out;
   });
 
@@ -226,6 +234,13 @@ export async function platformRoutes(app: FastifyInstance) {
         provider: z.enum(Object.keys(AI_PROVIDERS) as [AiProvider, ...AiProvider[]]).default("claude"),
         model: z.string().regex(/^[a-z0-9.-]{3,60}$/),
         dailyLimit: z.number().int().min(1).max(1000),
+      }).optional(),
+      assistant: z.object({
+        enabled: z.boolean(),
+        priceMinor: z.number().int().min(0).max(100_000_000),
+        freeCalls: z.number().int().min(0).max(10_000),
+        dailyLimit: z.number().int().min(1).max(100_000),
+        redirectHosts: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]{3,100}$/)).min(1).max(30),
       }).optional(),
     }).parse(req.body);
     if (b.ai?.apiKey === "••••") {

@@ -4,6 +4,11 @@
 	handle_path /api/* {
 		reverse_proxy api:3000
 	}
+	# Claude, ChatGPT and other assistants ask the site's root how to sign in.
+	@assistant path /.well-known/oauth-protected-resource* /.well-known/oauth-authorization-server*
+	handle @assistant {
+		reverse_proxy api:3000
+	}
 	handle {
 		root * /srv
 		@assets path /assets/*
