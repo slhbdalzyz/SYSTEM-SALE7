@@ -28,7 +28,7 @@ export const KEEP_TABLES = [
   "tenants", "stores", "users", "devices", "device_requests", "device_links", "push_subscriptions",
   "subscription_payments", "payment_intents", "coupon_redemptions", "subscription_reminders",
   "support_tickets", "platform_audit", "audit_log", "restore_jobs", "server_errors", "ai_usage",
-  "bank_accounts", "dining_tables",
+  "bank_accounts", "dining_tables", "assistant_grants", "assistant_changes", "assistant_calls",
 ];
 
 /** Children before parents: each delete runs after the rows that point at it are gone. */

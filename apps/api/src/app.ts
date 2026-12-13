@@ -46,6 +46,9 @@ import { restaurantRoutes } from "./routes/restaurant";
 import { electronicsRoutes } from "./routes/electronics";
 import { businessRoutes } from "./routes/business";
 import { licenseRoutes } from "./routes/licenses";
+import { assistantRoutes } from "./routes/assistant";
+import { oauthRoutes } from "./assistant/oauth";
+import { mcpRoutes } from "./assistant/mcp";
 import { isLocal } from "./edition";
 import { setGateway, type Gateway } from "./payments/gateway";
 import { plutuFromEnv } from "./payments/plutu";
@@ -161,8 +164,15 @@ export async function buildApp(opts: AppOptions) {
   await app.register(quickRoutes);
   await app.register(importRoutes);
   await app.register(aiRoutes);
+  await app.register(assistantRoutes);
   // Issuing desktop licences is the platform's job; the shop's own computer only checks them.
   if (!isLocal()) await app.register(licenseRoutes);
+  // Claude, ChatGPT and other assistants reach a shop over the internet: the cloud edition only,
+  // until the shop's own computer can be reached through «جسر Sale7».
+  if (!isLocal()) {
+    await app.register(oauthRoutes, { secret: opts.jwtSecret });
+    await app.register(mcpRoutes);
+  }
   return app;
 }
 

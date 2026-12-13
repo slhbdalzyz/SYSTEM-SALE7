@@ -50,6 +50,7 @@ import { ROLE_NAMES, shopModules, type Feature, type ModuleKey, type Permission,
 import { Features } from "./Features";
 import { TYPES } from "../Setup";
 import { Announcements, Support } from "./Support";
+import { Assistant } from "./Assistant";
 
 export interface Me {
   user: { id: string; name: string; role: string; job_title?: string | null; permissions: Permission[] };
@@ -66,7 +67,7 @@ const NAV = [
   { group: "المبيعات", items: { invoices: ["🧾", "المبيعات والفواتير"], customers: ["👥", "العملاء والديون"], cars: ["🚗", "السيارات وتغيير الزيت"], offers: ["🎁", "العروض"], quotes: ["📄", "عروض الأسعار"], orders: ["📝", "الطلبيات المسبقة"], installments: ["📆", "الأقساط"], deliveries: ["🚚", "التوصيل"] } },
   { group: "المال", items: { money: ["🏦", "الخزينة والأرصدة"], loans: ["🤝", "السلف والأمانات"], expenses: ["💸", "المصروفات"], zakat: ["🕌", "الزكاة"] } },
   { group: "الموظفين", items: { staff: ["🧑‍💼", "الموظفين والصلاحيات"], payroll: ["💰", "الرواتب"], technicians: ["👨‍🔧", "الفنيين وحصصهم"], mypay: ["💼", "راتبي"] } },
-  { group: "الإدارة", items: { features: ["🧩", "مميزات المحل"], settings: ["⚙️", "الإعدادات"], devices: ["🖥️", "الأجهزة"], audit: ["🕵️", "سجل العمليات"], backup: ["💾", "النسخ الاحتياطي"], subscription: ["⭐", "الاشتراك"], support: ["🛟", "الدعم الفني"] } },
+  { group: "الإدارة", items: { features: ["🧩", "مميزات المحل"], settings: ["⚙️", "الإعدادات"], devices: ["🖥️", "الأجهزة"], assistant: ["🔌", "ربط Claude و ChatGPT"], audit: ["🕵️", "سجل العمليات"], backup: ["💾", "النسخ الاحتياطي"], subscription: ["⭐", "الاشتراك"], support: ["🛟", "الدعم الفني"] } },
 ] as const;
 type ItemKeys<T> = T extends { items: infer I } ? keyof I : never;
 type Tab = ItemKeys<(typeof NAV)[number]>;
@@ -76,7 +77,7 @@ const TABS = Object.assign({}, ...NAV.map((g) => g.items), LOCAL ? { subscriptio
 const NEEDS: Record<Tab, Permission | "owner" | null> = {
   home: "reports", paper: "owner", reports: "reports", alerts: "alerts", products: "products", purchasing: "purchasing", branches: "branches", counts: "products", labels: "products", quick: "products", butcher: "products", oils: "products", cars: "customers", technicians: "payroll", restaurant: "products", electronics: null, blends: "products", kits: "products", quotes: "sales", orders: "sales", installments: "customers", deliveries: "sales",
   invoices: "sales", features: "settings", settings: "settings", customers: "customers", offers: "offers", expenses: "expenses", money: "money", loans: "money", staff: "staff", payroll: "payroll", mypay: null, devices: "devices",
-  backup: "owner", subscription: "owner", audit: "owner", zakat: "owner", support: "settings",
+  backup: "owner", subscription: "owner", audit: "owner", zakat: "owner", support: "settings", assistant: "owner",
 };
 /** Screens that follow one of the shop's features (🧩 مميزات المحل). */
 const MODULE_OF: Partial<Record<Tab, ModuleKey[]>> = {
@@ -174,7 +175,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
     const need = MODULE_OF[t];
     if (need && !need.some((k) => mods[k])) return false;
     // On the shop's own computer there is no monthly subscription and no platform to write to.
-    if (LOCAL && t === "support") return false;
+    if (LOCAL && (t === "support" || t === "assistant")) return false;
     if (t === "electronics") return isOwner || ["products", "purchasing", "sales", "customers"].some((p) => me.user.permissions.includes(p as Permission));
     // Put away by the owner once the shop moved off paper; brought back from the settings.
     if (t === "paper" && me.tenant.settings?.menu?.hidePaper) return false;
@@ -285,6 +286,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
           {shown === "mypay" && <MyPay token={session.adminToken} />}
           {shown === "subscription" && (LOCAL ? <LocalLicense call={call} onChange={loadLic} /> : <Subscription call={call} />)}
           {shown === "support" && <Support call={call} isOwner={isOwner} />}
+          {shown === "assistant" && <Assistant call={call} shopName={me.tenant.name} openSupport={() => setTab("support")} />}
           {shown === "devices" && LOCAL && <LocalNetwork call={call} isOwner={isOwner} />}
           {shown === "devices" && <Devices call={call} storeId={store.id} storeName={store.name} stores={open} go={go} isOwner={isOwner} />}
         </div>
