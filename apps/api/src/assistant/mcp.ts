@@ -5,7 +5,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ASSISTANT_TOOLS, readShopSettings, shopModules, type AssistantTool } from "@pos/shared";
 import { audit } from "../db";
-import { TZ, accessOf, accessProblem, assistantConfig, callerOf, resourceMetadataUrl, type Caller } from "./core";
+import { TZ, accessOf, accessProblem, assistantConfig, callerOf, mcpUrl, resourceMetadataUrl, type Caller } from "./core";
+import { addressPage, sendPage } from "./page";
 import { jsonSchema } from "./schema";
 import { READ_TOOLS, ToolError, defineTool, kindOf, uuid, type Prepared, type ToolCtx, type ToolDef } from "./tools";
 import { DELETE_TOOLS, WRITE_TOOLS, runOps, type Op } from "./writes";
@@ -251,6 +252,11 @@ export async function mcpRoutes(app: FastifyInstance) {
 
   // No server-to-app stream and no sessions to end: every answer comes back on its own POST.
   const notHere = async (_req: FastifyRequest, reply: FastifyReply) => reply.status(405).header("allow", "POST").send({ error: "Use POST" });
-  app.get("/mcp", notHere);
+  // A person who opens the address in a browser gets a page that says where to paste it; apps get 405.
+  app.get("/mcp", async (req, reply) => {
+    const accept = String(req.headers.accept ?? "");
+    if (accept.includes("text/html") && !accept.includes("text/event-stream")) return sendPage(reply, addressPage(mcpUrl(req)), 200);
+    return notHere(req, reply);
+  });
   app.delete("/mcp", notHere);
 }

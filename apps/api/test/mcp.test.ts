@@ -160,6 +160,18 @@ describe("finding how to sign in", () => {
     expect(bad.statusCode).toBe(401);
     expect(bad.headers["www-authenticate"]).toContain(`error="invalid_token"`);
     expect((await app.inject({ method: "GET", url: "/mcp" })).statusCode).toBe(405);
+    expect((await app.inject({ method: "GET", url: "/mcp", headers: { accept: "text/event-stream" } })).statusCode).toBe(405);
+  });
+
+  it("tells a person who opens the address in a browser where to paste it", async () => {
+    const r = await app.inject({ method: "GET", url: "/mcp", headers: { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-type"]).toContain("text/html");
+    expect(r.headers["content-security-policy"]).toContain("default-src 'none'");
+    expect(r.headers["x-frame-options"]).toBe("DENY");
+    expect(r.body).toContain("http://localhost:80/mcp");
+    expect(r.body).toContain("Add custom connector");
+    expect(r.body).toContain("Add custom MCP server");
   });
 });
 

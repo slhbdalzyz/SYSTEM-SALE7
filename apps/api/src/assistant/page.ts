@@ -1,6 +1,7 @@
 // The page the owner sees when Claude or ChatGPT asks to connect: sign in as the shop's owner,
 // see which app is asking and where it sends them back, pick what it may do, and allow it.
 // Plain HTML with no script, served by the API itself.
+import type { FastifyReply } from "fastify";
 
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -46,6 +47,8 @@ label.opt small{display:block;color:var(--muted);font-size:13px}
 .code input{direction:ltr;text-align:center;letter-spacing:6px;font-size:22px}
 .btns{display:flex;gap:10px;margin-top:16px}.btns button{flex:1;padding:12px;border-radius:10px;font-size:16px;font-weight:700;cursor:pointer}
 .yes{background:var(--brand);color:var(--brand-ink);border:0}.no{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.addr{direction:ltr;text-align:left;font:600 15px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:12px 0 4px;word-break:break-all;-webkit-user-select:all;user-select:all}
+h2{font-size:16px;margin:18px 0 6px}ol{margin:0;padding-inline-start:22px}li{margin:4px 0}
 footer{margin-top:14px}`;
 
 function shell(title: string, body: string) {
@@ -92,4 +95,46 @@ export function authorizePage(i: PageInput) {
 /** A request that can't go back to the app safely: say why, and stop here. */
 export function errorPage(message: string) {
   return shell("ما نقدروش نكملوا الربط", `<div class="card"><h1>ما نقدروش نكملوا الربط</h1><div class="err" role="alert">${esc(message)}</div><p class="muted">ارجع للتطبيق اللي جيت منه وجرّب تربط من جديد.</p></div>`);
+}
+
+/** Someone opened the assistant's address in a browser: say what it is for and where to paste it. */
+export function addressPage(url: string) {
+  return shell(
+    "عنوان ربط Claude و ChatGPT",
+    `<div class="card">
+      <h1>العنوان هذا يتحط في Claude أو ChatGPT</h1>
+      <p>هو مش صفحة تفتحها في المتصفح. انسخه وحطه في Claude أو ChatGPT، وهما يوصلوا لمنظومة محلك بعد ما يوافق صاحب المحل.</p>
+      <div class="addr">${esc(url)}</div>
+      <h2>في Claude</h2>
+      <ol>
+        <li>من claude.ai ادخل على <b dir="ltr">Customize → Connectors</b>.</li>
+        <li>اضغط <b dir="ltr">+ Add</b> ثم <b dir="ltr">Add custom connector</b>، سمّيه Sale7 والصق العنوان، واضغط <b dir="ltr">Add</b>.</li>
+        <li>اضغط <b dir="ltr">Connect</b>، وادخل ببريد وكلمة سر صاحب المحل، واضغط «اسمح بالربط».</li>
+      </ol>
+      <h2>في ChatGPT</h2>
+      <ol>
+        <li>من chatgpt.com في الكمبيوتر ادخل على <b dir="ltr">Plugins</b> (أو <b dir="ltr">Apps</b>) واضغط <b>+</b> ثم <b dir="ltr">Add custom MCP server</b>.</li>
+        <li>الاسم Sale7، والصق العنوان في <b dir="ltr">Server URL</b>، واختار في <b dir="ltr">Authentication</b>: <b dir="ltr">OAuth</b>، وكمّل.</li>
+        <li>ادخل ببريد وكلمة سر صاحب المحل، واضغط «اسمح بالربط».</li>
+      </ol>
+    </div>
+    <footer class="muted">الشرح كامل وحالة الربط في صفحة «🔌 ربط Claude و ChatGPT» في المنظومة. بس صاحب المحل يقدر يربط.</footer>`,
+  );
+}
+
+/** Our own page: it may only post to us and then go back to the app's site, and nobody may frame it. */
+export function sendPage(reply: FastifyReply, body: string, status: number, redirectUri?: string) {
+  let back = "";
+  try {
+    back = redirectUri ? ` ${new URL(redirectUri).origin}` : "";
+  } catch {
+    back = "";
+  }
+  return reply
+    .status(status)
+    .header("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${back}; frame-ancestors 'none'; base-uri 'none'`)
+    .header("x-frame-options", "DENY")
+    .header("cache-control", "no-store")
+    .type("text/html; charset=utf-8")
+    .send(body);
 }

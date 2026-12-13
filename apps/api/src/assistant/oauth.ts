@@ -2,7 +2,7 @@
 // they find this server's sign-in details, register themselves, send the owner to our page to sign in
 // and allow it, then swap the one-time code for keys. Only the shop's owner can allow it.
 import { createHmac, randomBytes } from "node:crypto";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { redirectAllowed, verifyTotp } from "@pos/shared";
@@ -10,7 +10,7 @@ import { audit } from "../db";
 import {
   ACCESS_TTL_S, apiBase, assistantConfig, issueTokens, mcpUrl, newSecret, originOf, pkceS256, sameHash, sha256, sweepTokens,
 } from "./core";
-import { authorizePage, errorPage, type AuthorizeParams } from "./page";
+import { authorizePage, errorPage, sendPage, type AuthorizeParams } from "./page";
 
 const SCOPES = ["read", "write", "delete"];
 const scopeOf = (g: { can_write: boolean; can_delete: boolean }) => ["read", ...(g.can_write ? ["write"] : []), ...(g.can_delete ? ["delete"] : [])].join(" ");
@@ -29,23 +29,6 @@ function withParams(uri: string, p: Record<string, string | undefined>) {
   const u = new URL(uri);
   for (const [k, v] of Object.entries(p)) if (v !== undefined) u.searchParams.set(k, v);
   return u.toString();
-}
-
-/** Our own page: it may only post to us and then go back to the app's site, and nobody may frame it. */
-function sendPage(reply: FastifyReply, body: string, status: number, redirectUri?: string) {
-  let back = "";
-  try {
-    back = redirectUri ? ` ${new URL(redirectUri).origin}` : "";
-  } catch {
-    back = "";
-  }
-  return reply
-    .status(status)
-    .header("content-security-policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${back}; frame-ancestors 'none'; base-uri 'none'`)
-    .header("x-frame-options", "DENY")
-    .header("cache-control", "no-store")
-    .type("text/html; charset=utf-8")
-    .send(body);
 }
 
 const registerSchema = z.object({
