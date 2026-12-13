@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { FramesTab } from "./Frames";
-import { FEATURES, formatMoney, ROLE_NAMES, HEALTH_LABELS, platformCan, PLATFORM_ROLE_LABELS, AI_MODELS, AI_PROVIDERS, AI_DEFAULT_MODEL, AI_KEY_PREFIX, type AiProvider, type Feature, type Health, type PlatformPerm, type PlatformRole } from "@pos/shared";
+import { FEATURES, formatMoney, ROLE_NAMES, HEALTH_LABELS, platformCan, PLATFORM_ROLE_LABELS, AI_MODELS, AI_PROVIDERS, AI_DEFAULT_MODEL, AI_KEY_PREFIX, ASSISTANT_ACCESS_LABELS, ASSISTANT_ADDON_NAME, ASSISTANT_DEFAULTS, type AiProvider, type AssistantAccess, type AssistantConfig, type Feature, type Health, type PlatformPerm, type PlatformRole } from "@pos/shared";
 import { downloadCsv } from "../admin/charts";
 import { AgentPage, AgentsTab, AnnouncementsTab, AuditTab, CouponsTab, HealthBadge, MyAccount, openInvoice, RemindersTab, RevenueTab, TeamTab, TicketsTab } from "./Pro";
 import { api, ApiError } from "../api";
@@ -276,11 +276,74 @@ interface Detail extends Row {
   max_users: number;
   users: { name: string; email: string | null; role: string; active: boolean }[];
   devices: never;
-  payments: { id: string; invoice_no?: number; months: number; bonus_months?: number; discount_minor?: number; coupon_code?: string | null; amount_minor: number; method: string; reference: string | null; period_from: string; period_to: string; created_at: string; plan_code: string; recorded_by_name: string | null }[];
+  payments: { id: string; invoice_no?: number; months: number; bonus_months?: number; discount_minor?: number; coupon_code?: string | null; amount_minor: number; method: string; reference: string | null; period_from: string; period_to: string; created_at: string; plan_code: string; recorded_by_name: string | null; item?: "plan" | "assistant" }[];
   features: Partial<Record<Feature, boolean>>;
   plan_features: Partial<Record<Feature, boolean>>;
   support_until: string | null;
   log: { action: string; data: Record<string, unknown> | null; created_at: string; admin_name: string | null }[];
+}
+
+const ACCESS_BADGE: Record<AssistantAccess, string> = { plan: "ok", addon: "ok", trial: "warn", ended: "bad", blocked: "bad", off: "off" };
+
+interface ShopAssistant { access: AssistantAccess; addonUntil: string | null; trial: { free: number; used: number }; priceMinor: number; connections: number; calls30: number; lastAt: string | null }
+
+/** A shop's «ربط Claude و ChatGPT»: why it works or not, and recording the add-on it paid for. */
+function AssistantAddon({ call, id, can, changed }: { call: Call; id: string; can: (p: PlatformPerm) => boolean; changed: () => Promise<unknown> }) {
+  const [a, setA] = useState<ShopAssistant | null>(null);
+  const [pay, setPay] = useState({ months: "1", method: "bank", amount: "", reference: "" });
+  const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
+  const load = useCallback(() => call<ShopAssistant>(`/platform/tenants/${id}/assistant`).then(setA).catch(() => setA(null)), [call, id]);
+  useEffect(() => void load(), [load]);
+  if (!a) return null;
+  const months = Number(pay.months) || 1;
+  const due = a.priceMinor * months;
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setMsg(null);
+    try {
+      await fn();
+      await Promise.all([load(), changed()]);
+      setMsg({ text: ok });
+    } catch (e) {
+      setMsg({ text: (e as Error).message, bad: true });
+    }
+  };
+  const live = a.addonUntil && new Date(a.addonUntil) > new Date();
+  return (
+    <div className="card stack">
+      <div className="row">
+        <h3 style={{ margin: 0 }}>🔌 ربط Claude و ChatGPT</h3>
+        <span className={`badge ${ACCESS_BADGE[a.access]}`}>{ASSISTANT_ACCESS_LABELS[a.access]}</span>
+        <span className="spacer" />
+        <span className="muted">
+          {live ? `الإضافة لين ${date(a.addonUntil!)} · ` : ""}التجربة: {a.trial.used} من {a.trial.free} · {a.connections} ربط · {a.calls30} طلب في 30 يوم{a.lastAt ? ` · آخر استعمال ${date(a.lastAt)}` : ""}
+        </span>
+      </div>
+      {msg && <div className={msg.bad ? "error" : "badge ok"}>{msg.text}</div>}
+      {can("payments") && a.access !== "plan" && (
+        <div className="row" style={{ alignItems: "end" }}>
+          <label>عدد الأشهر
+            <select value={pay.months} onChange={(e) => setPay({ ...pay, months: e.target.value })}>
+              {[1, 2, 3, 6, 12].map((m) => <option key={m}>{m}</option>)}
+            </select>
+          </label>
+          <label>الطريقة
+            <select value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>
+              {Object.entries(METHOD_LABEL).filter(([k]) => k !== "online").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
+          <label>المبلغ<input className="num" placeholder={formatMoney(due, "")} value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} style={{ width: 120 }} /></label>
+          <label>رقم الإيصال / الحوالة<input value={pay.reference} onChange={(e) => setPay({ ...pay, reference: e.target.value })} /></label>
+          <button className="primary" onClick={() => void run(
+            () => call(`/platform/tenants/${id}/assistant`, { body: { months, method: pay.method, reference: pay.reference || undefined, amountMinor: pay.amount ? parseMoney(pay.amount) : undefined } }),
+            "تم تسجيل دفعة الإضافة",
+          ).then(() => setPay((p) => ({ ...p, amount: "", reference: "" })))}>
+            تسجيل الإضافة {formatMoney(pay.amount ? parseMoney(pay.amount) ?? 0 : due)}
+          </button>
+          {can("edit") && live && <button className="danger" onClick={() => { if (confirm("نوقفوا الإضافة على المحل هذا من توا؟")) void run(() => call(`/platform/tenants/${id}/assistant/stop`, { body: {} }), "تم إيقاف الإضافة"); }}>إيقاف الإضافة</button>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const ROLE_LABEL: Record<string, string> = ROLE_NAMES;
@@ -292,6 +355,8 @@ function describe(action: string, d: Record<string, unknown> | null): string {
   if (action === "tenant.reset") return `صفّر بيانات المحل (${RESET_MODES.find((m) => m.id === d?.mode)?.title ?? d?.mode})`;
   if (action === "tenant.backup") return "نزّل نسخة المحل الكاملة";
   if (action === "reminder.sent") return `بعت تذكير تجديد (${d?.channel})`;
+  if (action === "assistant.addon" && d) return `سجّل دفعة «${ASSISTANT_ADDON_NAME}»: ${d.months} شهر · ${METHOD_LABEL[d.method as string] ?? d.method} · ${formatMoney(Number(d.amountMinor))} · لين ${date(d.until as string)}`;
+  if (action === "assistant.addon_stop") return "أوقف إضافة ربط Claude و ChatGPT";
   if (action === "tenant.update" && d) {
     const parts: string[] = [];
     if (d.status) parts.push(`الحالة ← ${STATE_LABEL[d.status as SubState] ?? d.status}${d.reason ? ` (${d.reason})` : ""}`);
@@ -457,6 +522,8 @@ function TenantDetail({ call, id, back, can }: { call: Call; id: string; back: (
         </div>
       </div>}
 
+      <AssistantAddon call={call} id={id} can={can} changed={load} />
+
       <div className="card row">
         <b>إجراءات</b>
         <span className="spacer" />
@@ -518,7 +585,7 @@ function TenantDetail({ call, id, back, can }: { call: Call; id: string; back: (
                 <tr key={p.id}>
                   <td className="num">{p.invoice_no ?? ""}</td>
                   <td className="num">{date(p.created_at)}</td>
-                  <td>{plans.find((x) => x.code === p.plan_code)?.name ?? p.plan_code}</td>
+                  <td>{p.item === "assistant" ? ASSISTANT_ADDON_NAME : plans.find((x) => x.code === p.plan_code)?.name ?? p.plan_code}</td>
                   <td className="num">{p.months} شهر<div className="muted">{date(p.period_from)} ← {date(p.period_to)}</div></td>
                   <td>{METHOD_LABEL[p.method]}</td>
                   <td className="num">{p.reference ?? "—"}</td>
@@ -624,6 +691,8 @@ interface PlatformSettings {
   sms?: { enabled: boolean; url: string; token: string };
   ai?: { enabled: boolean; provider?: AiProvider; apiKey: string; model: string; dailyLimit: number };
   ai_usage?: { requests: number; shops: number; inputTokens: number; outputTokens: number; envKey: Record<AiProvider, boolean> };
+  assistant?: AssistantConfig;
+  assistant_usage?: { connectedShops: number; activeShops: number; calls30: number; paidAddons: number };
 }
 
 function Settings({ call }: { call: Call }) {
@@ -642,7 +711,7 @@ function Settings({ call }: { call: Call }) {
     if (ai.apiKey && ai.apiKey !== "••••" && (!ai.apiKey.trim().startsWith(AI_KEY_PREFIX[ai.provider]) || ai.apiKey.trim().length < 30)) {
       return setMsg({ text: `مفتاح ${AI_PROVIDERS[ai.provider]} لازم يبدا بـ ${AI_KEY_PREFIX[ai.provider]} ويكون طويل. انسخه كامل من ${ai.provider === "gemini" ? "aistudio.google.com/apikey" : "console.anthropic.com"}.`, bad: true });
     }
-    return call("/platform/settings", { method: "PUT", body: { ...s, ai_usage: undefined, company, sms: { ...sms, url: sms.url.trim() }, ai: { ...ai, apiKey: ai.apiKey.trim() } } })
+    return call("/platform/settings", { method: "PUT", body: { ...s, ai_usage: undefined, assistant_usage: undefined, company, sms: { ...sms, url: sms.url.trim() }, ai: { ...ai, apiKey: ai.apiKey.trim() } } })
       .then(() => setMsg({ text: "تم الحفظ" })).catch((e) => setMsg({ text: (e as Error).message, bad: true }));
   };
   return (
@@ -721,8 +790,44 @@ function Settings({ call }: { call: Call }) {
           </div>
         )}
       </div>
+      <AssistantSettings value={s.assistant ?? ASSISTANT_DEFAULTS} usage={s.assistant_usage} onChange={(assistant) => setS({ ...s, assistant })} />
       {msg && <div className={msg.bad ? "error" : "badge ok"}>{msg.text}</div>}
       <div><button className="primary" onClick={() => void save()}>حفظ</button></div>
+    </div>
+  );
+}
+
+/** «🔌 ربط Claude و ChatGPT» for every shop: on or off, the add-on's price, the free tries, the daily cap. */
+function AssistantSettings({ value: a, usage, onChange }: { value: AssistantConfig; usage?: PlatformSettings["assistant_usage"]; onChange: (a: AssistantConfig) => void }) {
+  const [hosts, setHosts] = useState(() => a.redirectHosts.join("\n"));
+  return (
+    <div className="card stack">
+      <h3 style={{ margin: 0 }}>🔌 ربط Claude و ChatGPT</h3>
+      <p className="muted" style={{ margin: 0 }}>
+        صاحب المحل يربط حسابه في Claude أو ChatGPT بمحله (من صفحة «🔌 ربط Claude و ChatGPT» عنده) ويسأله على المبيعات والمخزون والديون، ويخليه يضيف ويعدّل بعد موافقته.
+        الذكاء الاصطناعي على حساب صاحب المحل في Claude أو ChatGPT، مش عليك. الباقات اللي فيها الميزة من «الباقات» (ميزة «ربط Claude و ChatGPT»)، والباقي يجربوه مجاناً ويقدروا ياخذوه كإضافة شهرية تسجلها من صفحة المحل.
+      </p>
+      <label className="row" style={{ gap: 6 }}><input type="checkbox" style={{ width: "auto" }} checked={a.enabled} onChange={(e) => onChange({ ...a, enabled: e.target.checked })} />تشغيل الخدمة لكل المحلات</label>
+      <div className="row">
+        <label style={{ flex: 1 }}>سعر الإضافة في الشهر (د.ل)
+          <input className="num" type="number" min={0} step="0.5" value={a.priceMinor / 1000} onChange={(e) => onChange({ ...a, priceMinor: Math.round(Number(e.target.value) * 1000) })} />
+        </label>
+        <label style={{ flex: 1 }}>الطلبات المجانية للتجربة
+          <input className="num" type="number" min={0} max={10000} value={a.freeCalls} onChange={(e) => onChange({ ...a, freeCalls: Number(e.target.value) })} />
+        </label>
+        <label style={{ flex: 1 }}>الحد اليومي لكل محل
+          <input className="num" type="number" min={1} max={100000} value={a.dailyLimit} onChange={(e) => onChange({ ...a, dailyLimit: Number(e.target.value) })} />
+        </label>
+      </div>
+      <label>المواقع المسموح ترجع ليها صفحة الموافقة (واحد في كل سطر)
+        <textarea rows={3} value={hosts} style={{ direction: "ltr" }}
+          onChange={(e) => {
+            setHosts(e.target.value);
+            onChange({ ...a, redirectHosts: e.target.value.split(/[\s,]+/).map((h) => h.trim().toLowerCase()).filter(Boolean) });
+          }} />
+      </label>
+      <small className="muted">claude.ai و claude.com لـ Claude، و chatgpt.com و openai.com لـ ChatGPT، و localhost للتجربة على الكمبيوتر. ما تزيدش موقع ما تعرفهوش.</small>
+      {usage && <div className="muted">{usage.connectedShops} محل مربوط · {usage.activeShops} استعملوه في آخر 30 يوم ({usage.calls30} طلب) · {usage.paidAddons} إضافة مدفوعة شغالة</div>}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { HttpError, requireRole } from "../auth";
 import { audit, inTx } from "../db";
-import { applyCoupon, couponLabel } from "@pos/shared";
+import { applyCoupon, couponLabel, ASSISTANT_ADDON_NAME } from "@pos/shared";
 import { daysLeft, findCoupon, graceDays, planLimits, recordSubscriptionPayment, subState, usage } from "../billing";
 import { GatewayError, PAY_METHODS, getGateway, lyd } from "../payments/gateway";
 
@@ -32,7 +32,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
     const [plan, used, payments, info, grace] = await Promise.all([
       planLimits(app.db, tid),
       usage(app.db, tid),
-      app.db.query(`SELECT id, invoice_no, months, amount_minor, discount_minor, bonus_months, coupon_code, method, period_from, period_to, created_at, plan_code FROM subscription_payments WHERE tenant_id = $1 ORDER BY created_at DESC`, [tid]),
+      app.db.query(`SELECT id, invoice_no, months, amount_minor, discount_minor, bonus_months, coupon_code, method, period_from, period_to, created_at, plan_code, item FROM subscription_payments WHERE tenant_id = $1 ORDER BY created_at DESC`, [tid]),
       app.db.query(`SELECT value FROM platform_settings WHERE key = 'payment_instructions'`),
       graceDays(app.db),
     ]);
@@ -186,7 +186,7 @@ async function settle(app: FastifyInstance, intentId: string, transactionId: str
 /** What an invoice shows: the seller (the platform's company details), the shop, and the payment. */
 export async function subscriptionInvoice(app: FastifyInstance, paymentId: string, tenantId?: string) {
   const p = (await app.db.query(
-    `SELECT sp.id, sp.invoice_no, sp.months, sp.amount_minor, sp.discount_minor, sp.bonus_months, sp.coupon_code, sp.method, sp.reference, sp.period_from, sp.period_to, sp.created_at,
+    `SELECT sp.id, sp.invoice_no, sp.months, sp.amount_minor, sp.discount_minor, sp.bonus_months, sp.coupon_code, sp.method, sp.reference, sp.period_from, sp.period_to, sp.created_at, sp.item,
             pl.name AS plan_name, pl.price_minor, t.id AS tenant_id, t.name AS tenant_name, t.phone AS tenant_phone, t.settings->>'city' AS tenant_city
      FROM subscription_payments sp JOIN plans pl ON pl.code = sp.plan_code JOIN tenants t ON t.id = sp.tenant_id
      WHERE sp.id = $1 AND ($2::uuid IS NULL OR sp.tenant_id = $2)`,
@@ -194,5 +194,10 @@ export async function subscriptionInvoice(app: FastifyInstance, paymentId: strin
   )).rows[0];
   if (!p) throw new HttpError(404, "الفاتورة غير موجودة");
   const company = (await app.db.query(`SELECT value FROM platform_settings WHERE key = 'company'`)).rows[0]?.value ?? {};
+  // The assistant add-on is sold on its own: its line names it, at what was paid for each month.
+  if (p.item === "assistant") {
+    p.plan_name = ASSISTANT_ADDON_NAME;
+    p.price_minor = Math.round(Number(p.amount_minor) / Math.max(1, p.months));
+  }
   return { ...p, invoice_no: Number(p.invoice_no), amount_minor: Number(p.amount_minor), discount_minor: Number(p.discount_minor), price_minor: Number(p.price_minor), company };
 }
