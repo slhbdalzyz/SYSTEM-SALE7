@@ -183,22 +183,26 @@ export async function reportRoutes(app: FastifyInstance) {
   });
 
   /**
-   * What is on the shelves now: stock value at cost and at selling price per department, items
-   * that are out, and items in stock that sold nothing in the last 30 days.
+   * What is on the shelves: stock value at cost and at selling price per department, items that
+   * are out, and items in stock that sold nothing in the 30 days before. Now, or (at) as it stood
+   * at the end of a day, such as the last day of the year for the year's accounts; quantities are
+   * those of that day, prices today's. With lines, every item with stock, for a spreadsheet.
    */
   app.get("/reports/inventory", managers, async (req) => {
-    const q = z.object({ storeId: z.string().uuid().optional() }).parse(req.query);
+    const q = z.object({ storeId: z.string().uuid().optional(), at: dateStr.optional(), tz, lines: z.enum(["0", "1"]).optional() }).parse(req.query);
     await ownStore(req.user.tid, q.storeId);
+    // The end of the day asked for, in the shop's time zone; now when no day is asked.
+    const until = q.at ? `(($3::date + 1)::timestamp AT TIME ZONE $4)` : `now()`;
     const rows = (await app.db.query(
       `WITH stock AS (
          SELECT p.id, p.name, p.is_weighted, p.cost_minor, p.category_id, bu.price_minor,
-                COALESCE((SELECT sum(m.qty_milli) FROM stock_movements m WHERE m.product_id = p.id AND ($2::uuid IS NULL OR m.store_id = $2)), 0)::bigint AS stock_milli,
-                EXISTS (SELECT 1 FROM sale_lines l JOIN sales s ON s.id = l.sale_id WHERE l.product_id = p.id AND s.created_at > now() - interval '30 days' AND ($2::uuid IS NULL OR s.store_id = $2)) AS sold_recently
+                COALESCE((SELECT sum(m.qty_milli) FROM stock_movements m WHERE m.product_id = p.id AND ($2::uuid IS NULL OR m.store_id = $2) AND m.created_at < ${until}), 0)::bigint AS stock_milli,
+                EXISTS (SELECT 1 FROM sale_lines l JOIN sales s ON s.id = l.sale_id WHERE l.product_id = p.id AND s.created_at > ${until} - interval '30 days' AND s.created_at < ${until} AND ($2::uuid IS NULL OR s.store_id = $2)) AS sold_recently
          FROM products p JOIN product_units bu ON bu.product_id = p.id AND bu.is_base
          WHERE p.tenant_id = $1 AND p.active
        )
        SELECT st.*, c.name AS category, c.icon FROM stock st LEFT JOIN categories c ON c.id = st.category_id`,
-      [req.user.tid, q.storeId ?? null],
+      q.at ? [req.user.tid, q.storeId ?? null, q.at, q.tz] : [req.user.tid, q.storeId ?? null],
     )).rows;
     const depts = new Map<string, { name: string; icon: string | null; items: number; inStock: number; costValueMinor: number; retailValueMinor: number }>();
     let out = 0;
@@ -217,7 +221,18 @@ export async function reportRoutes(app: FastifyInstance) {
       depts.set(k, d);
     }
     const list = [...depts.values()].sort((a, b) => b.costValueMinor - a.costValueMinor);
+    const lines = q.lines === "1"
+      ? rows.filter((r) => Number(r.stock_milli) > 0).map((r) => {
+          const qty = Number(r.stock_milli);
+          return {
+            id: r.id as string, name: r.name as string, category: (r.category as string | null) ?? "بدون قسم", weighted: r.is_weighted as boolean, stockMilli: qty,
+            costMinor: Number(r.cost_minor), priceMinor: Number(r.price_minor),
+            costValueMinor: Math.round((qty * Number(r.cost_minor)) / 1000), retailValueMinor: Math.round((qty * Number(r.price_minor)) / 1000),
+          };
+        }).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name))
+      : undefined;
     return {
+      at: q.at ?? null, lines,
       items: rows.length, outOfStock: out,
       costValueMinor: list.reduce((a, d) => a + d.costValueMinor, 0),
       retailValueMinor: list.reduce((a, d) => a + d.retailValueMinor, 0),

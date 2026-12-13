@@ -5,6 +5,9 @@ import { BarChart, ChartSkeleton, Donut, Heatmap, RankBars, StackedBars, TimeCha
 import { DrillDialog, METHOD_NAME, pickableMethod, type Drill } from "./drill";
 import { Report as DailyReport } from "./Report";
 import { INVOICE_METHOD } from "./Purchasing";
+import { stockValueRows } from "./stockValue";
+import { writeXlsx } from "./sheet";
+import { downloadBlob } from "../owner/backup";
 import { COMPARE_LABELS, Delta, Kpi, PRESETS, Panel, compareRange, dinars, dm, dmy, money, pct, type Compare } from "./reportKit";
 import { BranchesReport, ControlsReport, CustomersReport, DebtsReport, DigestCard, ExpensesReport, ForecastReport, FullReport, MarginsReport, SuppliersReport } from "./Insights";
 
@@ -28,6 +31,8 @@ interface DayPart { day: string; key: string; value: number }
 /** What a report hands a tap on its chart. */
 type OnDrill = (d: Drill) => void;
 interface Inventory {
+  at: string | null;
+  lines?: { id: string; name: string; category: string; weighted: boolean; stockMilli: number; costMinor: number; priceMinor: number; costValueMinor: number; retailValueMinor: number }[];
   items: number; outOfStock: number; costValueMinor: number; retailValueMinor: number;
   byCategory: { name: string; icon: string | null; items: number; inStock: number; costValueMinor: number; retailValueMinor: number }[];
   slowMovers: { id: string; name: string; stockMilli: number; weighted: boolean; costValueMinor: number }[];
@@ -504,10 +509,51 @@ function Purchases({ d, p }: { d: Period; p?: Period }) {
 
 function InventoryReport({ call, storeId }: { call: Call; storeId?: string }) {
   const [d, setD] = useState<Inventory | null>(null);
-  useEffect(() => void call<Inventory>(`/reports/inventory${storeId ? `?storeId=${storeId}` : ""}`).then(setD), [call, storeId]);
-  if (!d) return <ChartSkeleton />;
+  // Empty for now, or a day: the stock as it stood when that day ended, for the year's accounts.
+  const [at, setAt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const yearEnd = `${new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(new Date()).slice(0, 4)}-12-31`;
+  const url = (lines: boolean) => {
+    const p = new URLSearchParams();
+    if (storeId) p.set("storeId", storeId);
+    if (at) p.set("at", at);
+    if (lines) p.set("lines", "1");
+    const s = p.toString();
+    return `/reports/inventory${s ? `?${s}` : ""}`;
+  };
+  useEffect(() => {
+    setD(null);
+    setError(null);
+    call<Inventory>(url(false)).then(setD).catch((e) => setError((e as Error).message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call, storeId, at]);
+  async function excel() {
+    setBusy(true);
+    setError(null);
+    try {
+      const full = await call<Inventory>(url(true));
+      downloadBlob(writeXlsx("قيمة المخزون", stockValueRows(full)), `stock-value-${full.at ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(new Date())}.xlsx`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const picker = (
+    <div className="chips">
+      <button className={!at ? "active" : ""} onClick={() => setAt("")}>الآن</button>
+      <button className={at === yearEnd ? "active" : ""} onClick={() => setAt(yearEnd)}>آخر السنة {yearEnd.split("-").reverse().join("/")}</button>
+      <label>في نهاية يوم <input type="date" value={at} onChange={(e) => setAt(e.target.value)} /></label>
+      <button onClick={excel} disabled={busy || !d}>{busy ? "جاري التجهيز…" : "⬇ Excel صنف بصنف"}</button>
+    </div>
+  );
+  if (error) return <>{picker}<div className="error">{error}</div></>;
+  if (!d) return <>{picker}<ChartSkeleton /></>;
   return (
     <>
+      {picker}
+      {d.at && <div className="muted">الكميات كما كانت نهاية يوم {d.at.split("-").reverse().join("/")}، والقيمة بأسعار الشراء والبيع الحالية.{d.at > new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli" }).format(new Date()) ? " اليوم هذا لسه ما جاش، فالأرقام هي مخزون الآن، ولازم تفتح التقرير بعد ما يخلص اليوم." : ""}</div>}
       <div className="kpis">
         <Kpi label="قيمة المخزون بالتكلفة" value={money(d.costValueMinor)} />
         <Kpi label="قيمته بسعر البيع" value={money(d.retailValueMinor)} note={`ربح متوقع ${money(d.retailValueMinor - d.costValueMinor)}`} tone="ok" />
@@ -517,7 +563,7 @@ function InventoryReport({ call, storeId }: { call: Call; storeId?: string }) {
       <Panel title="قيمة المخزون حسب القسم (بالتكلفة)" onCsv={() => downloadCsv("مخزون-حسب-القسم", ["القسم", "الأصناف", "فيها بضاعة", "القيمة بالتكلفة", "القيمة بالبيع"], d.byCategory.map((c) => [c.name, c.items, c.inStock, dinars(c.costValueMinor), dinars(c.retailValueMinor)]))}>
         <RankBars rows={d.byCategory.map((c) => ({ key: c.name, label: `${c.icon ?? ""} ${c.name}`, value: c.costValueMinor, note: `${c.inStock} من ${c.items} صنف فيها بضاعة · بالبيع ${money(c.retailValueMinor)}` }))} fmt={money} />
       </Panel>
-      <Panel title="بضاعة راكدة: ما تباعتش آخر 30 يوم" onCsv={() => downloadCsv("بضاعة-راكدة", ["الصنف", "الكمية", "القيمة بالتكلفة"], d.slowMovers.map((s) => [s.name, s.stockMilli / 1000, dinars(s.costValueMinor)]))}>
+      <Panel title={d.at ? "بضاعة راكدة: ما تباعتش في 30 يوم قبلها" : "بضاعة راكدة: ما تباعتش آخر 30 يوم"} onCsv={() => downloadCsv("بضاعة-راكدة", ["الصنف", "الكمية", "القيمة بالتكلفة"], d.slowMovers.map((s) => [s.name, s.stockMilli / 1000, dinars(s.costValueMinor)]))}>
         {d.slowMovers.length === 0 ? <div className="muted">كل الأصناف تتحرك.</div> : (
           <table>
             <thead><tr><th>الصنف</th><th>الكمية</th><th>القيمة بالتكلفة</th></tr></thead>

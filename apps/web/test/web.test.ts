@@ -5,6 +5,7 @@ import { db, storeCatalog, nextInvoiceNumber } from "../src/localdb";
 import { findByCode } from "../src/lookup";
 import { addLine, lineFor, repriceFor, switchUnit, toSaleInput } from "../src/pos/cart";
 import { parseScaleLine, parseScaleOutput } from "../src/scale";
+import { stockValueRows } from "../src/admin/stockValue";
 
 const water: CatalogProduct = {
   id: "11111111-1111-4111-8111-111111111111", name: "مياه", sku: "W1", categoryId: null, isWeighted: false, scaleCode: null, taxBp: 0,
@@ -539,5 +540,29 @@ describe("a supplier's statement on paper", async () => {
     ] } }, { size: "A4", textScale: 1, marginMm: 0 });
     for (const s of ["كشف فواتير التوريد المستحقة", "المورد", "شركة الحبوب", "F-1001", "المستحق له", "توقيع المورد"]) expect(html).toContain(s);
     expect(html).not.toContain("توقيع العميل");
+  });
+});
+
+describe("stock value at the end of a day", () => {
+  it("groups the items by department with a subtotal under each, then the total", () => {
+    const rows = stockValueRows({
+      at: "2026-12-31", costValueMinor: 9000, retailValueMinor: 13000,
+      lines: [
+        { name: "مياه", category: "مشروبات", stockMilli: 2000, costMinor: 1000, priceMinor: 1500, costValueMinor: 2000, retailValueMinor: 3000 },
+        { name: "أرز", category: "مواد غذائية", stockMilli: 3500, costMinor: 2000, priceMinor: 2857, costValueMinor: 7000, retailValueMinor: 10000 },
+      ],
+    });
+    expect(rows[0][0]).toBe("المخزون نهاية يوم 31/12/2026");
+    expect(rows[2]).toEqual(["القسم", "الصنف", "الكمية", "سعر الشراء", "القيمة بالتكلفة", "سعر البيع", "القيمة بالبيع"]);
+    const at = (name: string) => rows.findIndex((r) => r[1] === name);
+    expect(rows[at("مياه")]).toEqual(["مشروبات", "مياه", 2, 1, 2, 1.5, 3]);
+    expect(rows[at("أرز")][2]).toBe(3.5);
+    expect(rows).toContainEqual(["مجموع مشروبات", null, null, null, 2, null, 3]);
+    expect(rows).toContainEqual(["مجموع مواد غذائية", null, null, null, 7, null, 10]);
+    expect(rows).toContainEqual(["المجموع الكلي", null, null, null, 9, null, 13]);
+  });
+
+  it("says when the sheet is the stock now", () => {
+    expect(stockValueRows({ at: null, costValueMinor: 0, retailValueMinor: 0, lines: [] })[0][0]).toBe("المخزون الآن");
   });
 });
