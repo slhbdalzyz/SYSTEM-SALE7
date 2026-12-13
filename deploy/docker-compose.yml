@@ -24,6 +24,9 @@ services:
       PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       PUBLIC_URL: https://${DOMAIN}
+      # Behind Caddy: the real address and protocol come in its X-Forwarded headers, and the API is under /api.
+      TRUST_PROXY: "1"
+      API_PREFIX: /api
       PLUTU_API_KEY: ${PLUTU_API_KEY:-}
       PLUTU_ACCESS_TOKEN: ${PLUTU_ACCESS_TOKEN:-}
       PLUTU_SECRET_KEY: ${PLUTU_SECRET_KEY:-}

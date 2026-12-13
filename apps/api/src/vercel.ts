@@ -4,8 +4,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { buildApp } from "./app";
 import { createPool } from "./db";
 import { setupPush } from "./push";
+import { setApiPrefix } from "./assistant/core";
 
 const secret = process.env.JWT_SECRET ?? "";
+// The site serves the API under /api (see scripts/vercel-build.mjs): the addresses it gives out say so.
+setApiPrefix("/api");
 const ready = (async () => {
   const db = createPool(process.env.DATABASE_URL ?? process.env.POSTGRES_URL, 3);
   await setupPush(db);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { formatMoney } from "@pos/shared";
+import { ASSISTANT_ADDON_NAME, formatMoney } from "@pos/shared";
 import { api } from "../api";
 import { METHOD_LABEL, STATE_BADGE, STATE_LABEL, date, type Plan, type SubState } from "../billing";
 import type { Call } from "./Admin";
@@ -13,7 +13,7 @@ export interface Sub {
   graceDays: number;
   plan: Plan;
   usage: { stores: number; devices: number; users: number };
-  payments: { id: string; invoice_no: number; months: number; bonus_months: number; discount_minor: number; coupon_code: string | null; amount_minor: number; method: string; period_from: string; period_to: string; created_at: string; plan_code: string }[];
+  payments: { id: string; invoice_no: number; months: number; bonus_months: number; discount_minor: number; coupon_code: string | null; amount_minor: number; method: string; period_from: string; period_to: string; created_at: string; plan_code: string; item?: "plan" | "assistant" }[];
   paymentInstructions: string;
 }
 
@@ -105,7 +105,7 @@ export function Subscription({ call }: { call: Call }) {
                 <tr key={i}>
                   <td className="num">{p.invoice_no}</td>
                   <td className="num">{date(p.created_at)}</td>
-                  <td>{p.months} شهر{p.bonus_months ? ` + ${p.bonus_months} مجاناً` : ""}</td>
+                  <td>{p.months} شهر{p.bonus_months ? ` + ${p.bonus_months} مجاناً` : ""}{p.item === "assistant" && <div className="muted">{ASSISTANT_ADDON_NAME}</div>}</td>
                   <td className="num">{date(p.period_from)} ← {date(p.period_to)}</td>
                   <td>{METHOD_LABEL[p.method] ?? p.method}</td>
                   <td className="num">{formatMoney(p.amount_minor)}{p.discount_minor ? <div className="muted">خصم {formatMoney(p.discount_minor)}</div> : null}</td>

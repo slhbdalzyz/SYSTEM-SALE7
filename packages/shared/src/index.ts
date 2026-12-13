@@ -27,3 +27,4 @@ export * from "./ai";
 export * from "./licensePlans";
 export * from "./words";
 export * from "./oils";
+export * from "./assistant";
