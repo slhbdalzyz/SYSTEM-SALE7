@@ -25,6 +25,8 @@ interface Detail {
   lines: { id: string; product_id: string; unit_id: string; name: string; qty_milli: number; price_minor: number; discount_minor: number; tax_minor: number; total_minor: number; promo_minor: number; offer_name: string | null; tax_bp: number; unit_name?: string | null; code?: string | null }[];
   payments: { method: string; label?: string | null; amount_minor: number }[];
   returns: { id: string; number: string; created_at: string; amount_minor: number; reason: string | null }[];
+  /** A sale to a known customer: what of it is on his account, still owed, and all he owes now. */
+  debt?: { credit_minor: number; left_minor: number; balance_minor: number } | null;
 }
 interface Shift {
   id: string; user_id: string; opened_at: string; closed_at: string | null; opening_cash_minor: number; closing_cash_minor: number | null; expected_cash_minor: number | null;
@@ -100,7 +102,8 @@ export function receiptFromDetail(d: Detail, shop: { name: string; settings: Sho
     })),
     payments: d.payments.map((p) => ({ method: p.method as SaleInput["payments"][number]["method"], amountMinor: p.amount_minor, ...(p.label ? { label: p.label } : {}) })),
   };
-  return { ...base, sale, changeMinor: d.change_minor, customerName: d.customer_name, employeeName: d.employee_name };
+  const debt = d.debt ? { creditMinor: d.debt.credit_minor, leftMinor: d.debt.left_minor, balanceMinor: d.debt.balance_minor } : undefined;
+  return { ...base, sale, changeMinor: d.change_minor, customerName: d.customer_name, employeeName: d.employee_name, ...(debt ? { debt } : {}) };
 }
 
 /**

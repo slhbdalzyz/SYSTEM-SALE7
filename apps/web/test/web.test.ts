@@ -109,6 +109,25 @@ describe("receipt rows for the thermal printer", async () => {
     for (const s of ["8.000", "نقاط رجعت", "200 (2.000", "نقاط انسحبت"]) expect(r).toContain(s);
   });
 
+  it("shows what is left on a credit invoice and all the customer owes, unless the shop hides it", async () => {
+    const { readShopSettings } = await import("@pos/shared");
+    const { pageHtml } = await import("../src/hardware/pageInvoice");
+    const sale = {
+      id: water.id, number: "P1-0011", createdAt: "2026-10-24T10:00:00Z", invoiceDiscountMinor: 0, totalMinor: 50000,
+      lines: [{ productId: water.id, unitId: water.units[0].id, name: "مياه", qtyMilli: 1000, priceMinor: 50000, discountMinor: 0, promoMinor: 0, taxBp: 0 }],
+      payments: [{ method: "credit" as const, amountMinor: 50000 }],
+    };
+    const d = { ...base, sale, customerName: "عبدالباسط", debt: { creditMinor: 50000, leftMinor: 30000, balanceMinor: 120000 } };
+    const t = text(receiptRows(d));
+    for (const s of ["المتبقي من الفاتورة", "30.000", "إجمالي الدين عليك", "120.000"]) expect(t).toContain(s);
+    const page = pageHtml(d, { size: "A4", textScale: 1, marginMm: 0 });
+    for (const s of ["المتبقي من الفاتورة", "30.000", "إجمالي الدين عليك", "120.000"]) expect(page).toContain(s);
+    // Paid in cash and owing nothing: no debt lines. The shop can switch them off.
+    expect(text(receiptRows({ ...d, debt: { creditMinor: 0, leftMinor: 0, balanceMinor: 0 } }))).not.toContain("الدين");
+    const off = { name: "المحل", settings: readShopSettings({ receipt: { showDebt: false } }) };
+    expect(text(receiptRows({ ...d, shop: off }))).not.toContain("الدين");
+  });
+
   it("prints a refund and a debt payment", () => {
     const r = text(receiptRows({ ...base, ret: { number: "P1-0008", originalNumber: "P1-0007", customerName: null, method: "cash", totalMinor: 1500, refundMinor: 1500, pointsMinor: 0, pointsBack: 0, pointsTaken: 0, reason: "تالف", lines: [{ name: "مياه", qtyMilli: 2000, totalMinor: 1500 }] } }));
     expect(r).toContain("P1-0007");
