@@ -135,25 +135,42 @@ export async function countRoutes(app: FastifyInstance) {
     };
   });
 
-  /** Counts one item: a new figure, or (add) more of it found on another shelf; damaged or expired apart. */
+  /**
+   * Counts one item: a new figure, or (add) more of it found on another shelf; damaged or expired apart.
+   * A phone that lost the internet sends what it counted later: countedAt is when it was counted
+   * (so the books are read as of then, not as of when the internet came back), and entryId makes an
+   * entry sent twice count once.
+   */
   app.put("/counts/:id/lines", managers, async (req) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const b = z.object({
       productId: z.string().uuid(), countedMilli: z.number().int().min(0),
       damagedMilli: z.number().int().min(0).default(0), add: z.boolean().default(false),
+      countedAt: z.string().datetime({ offset: true }).optional(), entryId: z.string().uuid().optional(),
     }).parse(req.body);
-    await open(id, req.user.tid);
+    const c = await open(id, req.user.tid);
     if (!(await app.db.query(`SELECT 1 FROM products WHERE id = $1 AND tenant_id = $2`, [b.productId, req.user.tid])).rowCount) throw new HttpError(404, "الصنف غير موجود");
-    const r = await app.db.query(
-      `INSERT INTO stock_count_lines (count_id, product_id, counted_milli, damaged_milli, counted_by) VALUES ($1,$2,$3,$5,$6)
-       ON CONFLICT (count_id, product_id) DO UPDATE SET
-         counted_milli = CASE WHEN $4 THEN stock_count_lines.counted_milli + EXCLUDED.counted_milli ELSE EXCLUDED.counted_milli END,
-         damaged_milli = CASE WHEN $4 THEN stock_count_lines.damaged_milli + EXCLUDED.damaged_milli ELSE EXCLUDED.damaged_milli END,
-         counted_at = now(), counted_by = EXCLUDED.counted_by
-       RETURNING counted_milli, damaged_milli`,
-      [id, b.productId, b.countedMilli, b.add, b.damagedMilli, req.user.sub],
-    );
-    return { countedMilli: Number(r.rows[0].counted_milli), damagedMilli: Number(r.rows[0].damaged_milli) };
+    return inTx(app.db, async (tx) => {
+      if (b.entryId) {
+        const fresh = await tx.query(`INSERT INTO stock_count_entries (id, count_id) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING RETURNING id`, [b.entryId, id]);
+        if (!fresh.rows.length) {
+          const had = (await tx.query(`SELECT counted_milli, damaged_milli FROM stock_count_lines WHERE count_id = $1 AND product_id = $2`, [id, b.productId])).rows[0];
+          return { countedMilli: Number(had?.counted_milli ?? 0), damagedMilli: Number(had?.damaged_milli ?? 0), repeated: true };
+        }
+      }
+      // Never before the count began, never in the future (a phone's clock can be off).
+      const r = await tx.query(
+        `INSERT INTO stock_count_lines (count_id, product_id, counted_milli, damaged_milli, counted_by, counted_at)
+         VALUES ($1,$2,$3,$5,$6, LEAST(now(), GREATEST(COALESCE($7::timestamptz, now()), $8::timestamptz)))
+         ON CONFLICT (count_id, product_id) DO UPDATE SET
+           counted_milli = CASE WHEN $4 THEN stock_count_lines.counted_milli + EXCLUDED.counted_milli ELSE EXCLUDED.counted_milli END,
+           damaged_milli = CASE WHEN $4 THEN stock_count_lines.damaged_milli + EXCLUDED.damaged_milli ELSE EXCLUDED.damaged_milli END,
+           counted_at = EXCLUDED.counted_at, counted_by = EXCLUDED.counted_by
+         RETURNING counted_milli, damaged_milli`,
+        [id, b.productId, b.countedMilli, b.add, b.damagedMilli, req.user.sub, b.countedAt ?? null, new Date(c.created_at).toISOString()],
+      );
+      return { countedMilli: Number(r.rows[0].counted_milli), damagedMilli: Number(r.rows[0].damaged_milli) };
+    });
   });
 
   app.post("/counts/:id/lines/:productId/delete", managers, async (req) => {
