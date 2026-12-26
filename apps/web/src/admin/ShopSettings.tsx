@@ -189,6 +189,7 @@ export function ShopSettings({ call, storeName, onSaved, openAlerts }: { call: C
             <Check on={s.receipt.showBank} set={(v) => rc({ showBank: v })}>الحساب المصرفي</Check>
             <Check on={s.receipt.showCashier} set={(v) => rc({ showCashier: v })}>اسم الكاشير</Check>
             <Check on={s.receipt.showSavings} set={(v) => rc({ showSavings: v })}>«وفّرت من العروض»</Check>
+            <Check on={s.receipt.showDebt} set={(v) => rc({ showDebt: v })}>دين الزبون (المتبقي من الفاتورة وإجمالي دينه)</Check>
           </div>
           <label className="row" style={{ color: "var(--ink)" }}>
             عدد النسخ لكل فاتورة
