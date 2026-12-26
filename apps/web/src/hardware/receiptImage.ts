@@ -4,7 +4,7 @@ import { METHOD_LABELS, ORDER_TYPE_LABELS, computeLine, computeTotals, formatMon
 import type { ReceiptData } from "../pos/Receipt";
 import { loanLines } from "../pos/shiftReport";
 import { partDetail, partName } from "../pos/settleText";
-import { invoiceLook, lineName, qrLink, saleTitle, words } from "./invoiceParts";
+import { debtLines, invoiceLook, lineName, qrLink, saleTitle, words } from "./invoiceParts";
 import { qrMatrix } from "../invoiceLink";
 
 export type Row =
@@ -221,6 +221,7 @@ export function receiptRows(d: ReceiptData): Row[] {
     ...(inWords ? [{ kind: "center", text: inWords, size: 18 } as Row] : []),
     ...s.payments.map((p): Row => ({ kind: "pair", right: p.label ?? METHOD[p.method], left: formatMoney(p.amountMinor) })),
     ...((d.changeMinor ?? 0) > 0 ? [{ kind: "pair", right: "الباقي", left: formatMoney(d.changeMinor ?? 0) } as Row] : []),
+    ...(debtLines(d).length ? [{ kind: "rule" } as Row, ...debtLines(d).map((x): Row => ({ kind: "pair", right: x.label, left: x.value, bold: x.bold }))] : []),
     ...(d.points
       ? [
           { kind: "rule" } as Row,

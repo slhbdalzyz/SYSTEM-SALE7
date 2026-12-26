@@ -1,6 +1,6 @@
 // What every size of invoice says the same way: the title, a line's name and unit, whether it is
 // paid, the amount in words, and the QR that opens it. The roll, the A4/A5 page and the PDF use these.
-import { amountInWords, readShopSettings, type SaleInput } from "@pos/shared";
+import { amountInWords, formatMoney, readShopSettings, type SaleInput } from "@pos/shared";
 import type { ReceiptData } from "../pos/Receipt";
 import { invoiceLink, linkable } from "../invoiceLink";
 
@@ -37,4 +37,18 @@ export const words = (d: ReceiptData, minor: number) => (invoiceLook(d).amountIn
 export function qrLink(d: ReceiptData): string | null {
   if (!d.sale || d.kitchen || !invoiceLook(d).qr || !linkable()) return null;
   return invoiceLink(d.sale.id);
+}
+
+/**
+ * The customer's debt under the totals: what is still owed on this invoice (when part of it went
+ * on his account) and all he owes the shop. Nothing when he owes nothing or the shop hides it.
+ */
+export function debtLines(d: ReceiptData): { label: string; value: string; bold?: boolean }[] {
+  const x = d.debt;
+  if (!x || !d.sale || invoiceLook(d).showDebt === false) return [];
+  if (x.creditMinor <= 0 && x.balanceMinor <= 0) return [];
+  return [
+    ...(x.creditMinor > 0 ? [{ label: "المتبقي من الفاتورة", value: formatMoney(Math.max(0, x.leftMinor)) }] : []),
+    { label: x.balanceMinor < 0 ? "رصيدك عندنا" : "إجمالي الدين عليك", value: formatMoney(Math.abs(x.balanceMinor)), bold: true },
+  ];
 }
