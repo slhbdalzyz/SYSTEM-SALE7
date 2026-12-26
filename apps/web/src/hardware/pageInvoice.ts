@@ -7,7 +7,7 @@
 import { METHOD_LABELS, ORDER_TYPE_LABELS, computeLine, computeTotals, formatMoney, formatQty, warrantyLabel, warrantyUntil, type InvoiceTemplate } from "@pos/shared";
 import type { ReceiptData, StatementRow } from "../pos/Receipt";
 import { receiptRows } from "./receiptImage";
-import { invoiceLook, lineName, payState, qrLink, saleTitle, words } from "./invoiceParts";
+import { debtLines, invoiceLook, lineName, payState, qrLink, saleTitle, words } from "./invoiceParts";
 import { qrDataUrl } from "../invoiceLink";
 
 export type PageSize = "A4" | "A5";
@@ -105,6 +105,7 @@ function style(look: PageLook, d: ReceiptData) {
   .totals td { border: 0; border-bottom: 1px solid #ddd; padding: 1.2mm 2.5mm; }
   .totals td:last-child { text-align: left; white-space: nowrap; }
   .totals tr.grand td { font-size: 1.25em; font-weight: 800; }
+  .totals tr.debt td { font-weight: 800; color: #b91c1c; }
   .words { margin-top: 3mm; border: 1px solid #bbb; border-radius: 2mm; padding: 1.5mm 3mm; font-weight: 700; break-inside: avoid; }
   .bank { border: 1px solid #999; padding: 2mm 3mm; border-radius: 2mm; }
   .terms { font-size: .85em; color: #333; white-space: pre-line; border-top: 1px dashed #999; padding-top: 2mm; }
@@ -205,6 +206,7 @@ function salePage(d: ReceiptData) {
     tr("الإجمالي", formatMoney(t.total), "grand"),
     ...s.payments.map((p) => tr(esc(p.label ?? METHOD_LABELS[p.method]), formatMoney(p.amountMinor))),
     (d.changeMinor ?? 0) > 0 ? tr("الباقي", formatMoney(d.changeMinor ?? 0)) : "",
+    ...debtLines(d).map((x) => tr(x.label, x.value, x.bold ? "debt" : "")),
     d.points?.spent ? tr("نقاط مصروفة", String(d.points.spent)) : "",
     d.points?.earned ? tr("نقاط كسبتها", `+${d.points.earned}`) : "",
     d.points ? tr("رصيد النقاط", String(d.points.balance)) : "",

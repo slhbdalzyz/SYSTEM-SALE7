@@ -139,6 +139,8 @@ export const shopSettingsSchema = z.object({
     showBank: z.boolean().default(false),
     showCashier: z.boolean().default(true),
     showSavings: z.boolean().default(true),
+    /** On a customer's invoice: what is still owed on it, and all he owes the shop. */
+    showDebt: z.boolean().default(true),
     copies: z.number().int().min(1).max(3).default(1),
     /** What the paper is called: «فاتورة مبيعات», «فاتورة ضريبية», «إيصال»… Empty: the usual title. */
     title: text(40),
