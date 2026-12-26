@@ -700,7 +700,9 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
       }
     }
     const store = await getMeta<{ footer?: string }>("store");
-    setReceipt({ storeName: device.storeName, shop, footer: store?.footer, deviceName: device.name, cashierName, sale, changeMinor: change, customerName: customer?.name, customerPhone: customer?.phone, employeeName: employees.find((e) => e.id === employeeId)?.name, points });
+    // The customer's debt as this till knows it, with this sale's credit counted in.
+    const debt: ReceiptData["debt"] = customer ? { creditMinor: credit, leftMinor: credit, balanceMinor: customer.balanceMinor + credit } : undefined;
+    setReceipt({ storeName: device.storeName, shop, footer: store?.footer, deviceName: device.name, cashierName, sale, changeMinor: change, customerName: customer?.name, customerPhone: customer?.phone, employeeName: employees.find((e) => e.id === employeeId)?.name, points, debt });
     finishCart();
     setExchange(null);
     setDialog(null);

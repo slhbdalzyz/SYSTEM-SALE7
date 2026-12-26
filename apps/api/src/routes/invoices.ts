@@ -116,10 +116,34 @@ export async function invoiceRoutes(app: FastifyInstance) {
       device_name: d.device_name, cashier: settings.receipt.showCashier ? d.cashier : "", customer_name: d.customer_name, employee_name: null,
       original_number: d.original_number, reason: d.reason, total_minor: d.total_minor, change_minor: d.change_minor,
       lines: d.lines.map((l: Record<string, unknown>) => ({ ...l, product_id: "", unit_id: "" })), payments: d.payments,
+      // The customer's debt goes on his own invoice unless the shop hides it.
+      debt: settings.receipt.showDebt ? d.debt : null,
       // What the receipt prints; the till's rules and message wording stay private.
       shop: { name: t.name as string, settings: { ...settings, till: undefined, whatsapp: undefined } },
     };
   });
+
+  /**
+   * A sale to a known customer: the part put on his account, what of it is still owed, and all
+   * he owes now. Payments are not tied to invoices, so (as in the customer's file) his balance is
+   * laid on his newest credit invoices first: this one is owed only as far as the newer ones leave.
+   */
+  async function debtOn(tid: string, s: Record<string, unknown>, payments: { method: string; amount_minor: unknown }[]) {
+    if (!s.customer_id || s.kind !== "sale") return null;
+    const credit = payments.filter((p) => p.method === "credit").reduce((a, p) => a + Number(p.amount_minor), 0);
+    const r = (await app.db.query(
+      `SELECT b.balance_minor,
+              COALESCE((SELECT sum(p.amount_minor) FROM sales n JOIN payments p ON p.sale_id = n.id AND p.method = 'credit'
+                         WHERE n.tenant_id = $1 AND n.customer_id = $2 AND n.kind = 'sale' AND n.id <> $3
+                           AND (n.created_at, n.id) > ($4::timestamptz, $3::uuid)), 0)::bigint AS newer_minor
+         FROM customer_balances b WHERE b.customer_id = $2`,
+      [tid, s.customer_id, s.id, s.created_at],
+    )).rows[0];
+    if (!r) return null;
+    const balance = Number(r.balance_minor);
+    const left = credit > 0 ? Math.min(credit, Math.max(0, balance - Number(r.newer_minor))) : 0;
+    return { credit_minor: credit, left_minor: left, balance_minor: balance };
+  }
 
   async function invoiceDetail(tid: string, id: string) {
     const s = (await app.db.query(
@@ -149,6 +173,7 @@ export async function invoiceRoutes(app: FastifyInstance) {
     const n = (x: unknown) => Number(x);
     return {
       ...s,
+      debt: await debtOn(tid, s, payments),
       subtotal_minor: n(s.subtotal_minor), discount_minor: n(s.discount_minor), tax_minor: n(s.tax_minor), total_minor: n(s.total_minor), paid_minor: n(s.paid_minor), change_minor: n(s.change_minor),
       lines: lines.map((l) => ({ ...l, qty_milli: n(l.qty_milli), price_minor: n(l.price_minor), discount_minor: n(l.discount_minor), tax_minor: n(l.tax_minor), total_minor: n(l.total_minor), promo_minor: n(l.promo_minor), tax_bp: n(l.tax_bp ?? 0) })),
       payments: payments.map((p) => ({ method: p.method, label: p.label ?? null, amount_minor: n(p.amount_minor) })),

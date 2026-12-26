@@ -46,6 +46,11 @@ export interface ReceiptData {
     parts: { method: string; label?: string; amountMinor: number; bank?: string; reference?: string }[];
     note?: string;
   };
+  /**
+   * The customer's debt, for a sale to a known customer: the part of this invoice put on his
+   * account, what of it is still owed, and all he owes the shop.
+   */
+  debt?: { creditMinor: number; leftMinor: number; balanceMinor: number };
   /** Loyalty points on this sale, worked out on the till. */
   points?: { earned: number; spent: number; balance: number };
   /** The shift-close (Z) report. */
