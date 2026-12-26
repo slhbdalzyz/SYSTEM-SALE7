@@ -247,6 +247,12 @@ describe("customers, credit and returns", () => {
     const f = (await call("GET", `/customers/${customerId}/invoices`, owner)).body;
     // 6.600 still owed: laid on the newest credit invoice first.
     expect(f.invoices.map((i: { number: string; dueMinor: number; status: string }) => [i.number, i.dueMinor, i.status])).toEqual([["P1-C3", 5600, "due"], ["P1-C2", 1000, "partial"]]);
+    // Each invoice itself (and the link the customer opens) says the same: left on it, and all he owes.
+    for (const i of f.invoices as { id: string; dueMinor: number; creditMinor: number }[]) {
+      const want = { credit_minor: i.creditMinor, left_minor: i.dueMinor, balance_minor: 6600 };
+      expect((await call("GET", `/invoices/${i.id}`, owner)).body.debt).toEqual(want);
+      expect((await call("GET", `/public/receipts/${i.id}`)).body.debt).toEqual(want);
+    }
     const lines = (await call("GET", `/customers/${customerId}/invoice-lines?ids=${creditSale.id}`, owner)).body;
     expect(lines[creditSale.id][0]).toMatchObject({ name: "بيبسي", qtyMilli: 4000, priceMinor: 1500 });
     const items = (await call("GET", `/customers/${customerId}/items`, owner)).body;
@@ -1453,6 +1459,18 @@ describe("WhatsApp invoice link and a new shop's first steps", () => {
     expect(r.body.shop.settings.till).toBeUndefined();
     expect(r.body.shop.settings.whatsapp).toBeUndefined();
     expect(r.body.lines[0].product_id).toBe("");
+    // A credit sale to a customer: what is still owed on it and all he owes go on his invoice.
+    const credits = (await call("GET", `/invoices?from=${today}&to=${today}&kind=sale&q=C3`, owner)).body.rows;
+    const c3 = credits.find((x: { number: string }) => x.number.endsWith("C3"));
+    if (c3) {
+      const p = (await call("GET", `/public/receipts/${c3.id}`)).body;
+      const detail = (await call("GET", `/invoices/${c3.id}`, owner)).body;
+      expect(p.debt).toEqual(detail.debt);
+      expect(p.debt.credit_minor).toBe(5600);
+      expect(p.debt.left_minor).toBeLessThanOrEqual(5600);
+      const custs = (await call("GET", "/customers", owner)).body as { id: string; balanceMinor: number }[];
+      expect(custs.some((c) => c.balanceMinor === p.debt.balance_minor)).toBe(true);
+    }
     expect((await call("GET", `/public/receipts/${randomUUID()}`)).status).toBe(404);
     expect((await call("GET", `/public/receipts/not-an-id`)).status).toBe(400);
   });
