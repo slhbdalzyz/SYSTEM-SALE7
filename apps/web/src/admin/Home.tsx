@@ -9,6 +9,7 @@ import { GoalCard } from "./goals";
 import { Board } from "./Board";
 import { addDays, dmy, local } from "./reportKit";
 import { PinnedReports } from "./Insights";
+import { CountUp } from "../motion";
 import type { ReportFav } from "@pos/shared";
 
 const DAYS = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
@@ -93,15 +94,15 @@ export function Home({ call, storeId, userName, open, openReport }: { call: Call
       <div className="kpis kpis-hero">
         <div className="kpi hero">
           <span>مبيعات اليوم</span>
-          <b className="num">{formatMoney(t.totalMinor)}</b>
+          <b className="num"><CountUp value={t.totalMinor} format={formatMoney} /></b>
           <small>
             {vs === null ? "ما فيش مبيعات أمس لنفس الوقت" : <><span className={vs >= 0 ? "up" : "down"}>{vs >= 0 ? "▲" : "▼"} {Math.abs(vs)}%</span> عن أمس لنفس الساعة ({formatMoney(t.yesterdayUntilNowMinor)})</>}
           </small>
           {period && <Sparkline values={last(14, (x) => x.totalMinor)!} color="#ffffff" label="المبيعات آخر 14 يوم" width={140} />}
         </div>
-        <div className="kpi"><span className="muted">الفواتير</span><b className="num">{t.salesCount}</b><small className="muted">متوسط {formatMoney(t.avgMinor)}</small>{period && <Sparkline values={last(14, (x) => x.salesCount)!} color="var(--c3)" label="الفواتير آخر 14 يوم" />}</div>
-        <div className="kpi"><span className="muted">ربح اليوم</span><b className="num ok">{formatMoney(t.profitMinor)}</b><small className="muted">بعد المصروفات {formatMoney(t.netMinor)}</small>{period && <Sparkline values={last(14, (x) => x.profitMinor)!} color="var(--c2)" label="الربح آخر 14 يوم" />}</div>
-        <div className="kpi"><span className="muted">هذا الشهر</span><b className="num">{formatMoney(d.month.totalMinor)}</b><small className="muted">صافي الربح {formatMoney(d.month.netMinor)}</small>{period && <Sparkline values={period.series.filter((x) => x.day >= monthStart).map((x) => x.totalMinor)} label="مبيعات الشهر يوم بيوم" />}</div>
+        <div className="kpi"><span className="muted">الفواتير</span><b className="num"><CountUp value={t.salesCount} /></b><small className="muted">متوسط {formatMoney(t.avgMinor)}</small>{period && <Sparkline values={last(14, (x) => x.salesCount)!} color="var(--c3)" label="الفواتير آخر 14 يوم" />}</div>
+        <div className="kpi"><span className="muted">ربح اليوم</span><b className="num ok"><CountUp value={t.profitMinor} format={formatMoney} /></b><small className="muted">بعد المصروفات {formatMoney(t.netMinor)}</small>{period && <Sparkline values={last(14, (x) => x.profitMinor)!} color="var(--c2)" label="الربح آخر 14 يوم" />}</div>
+        <div className="kpi"><span className="muted">هذا الشهر</span><b className="num"><CountUp value={d.month.totalMinor} format={formatMoney} /></b><small className="muted">صافي الربح {formatMoney(d.month.netMinor)}</small>{period && <Sparkline values={period.series.filter((x) => x.day >= monthStart).map((x) => x.totalMinor)} label="مبيعات الشهر يوم بيوم" />}</div>
       </div>
     ),
     goal: () => <GoalCard call={call} storeId={storeId} />,

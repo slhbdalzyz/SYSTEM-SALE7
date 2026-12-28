@@ -5,6 +5,8 @@ import { App } from "./App";
 import { matchLocalShop } from "./localGuard";
 import { startClientMode } from "./mainPc";
 import "./styles.css";
+import "./motion.css";
+import { installMotion } from "./motion";
 
 // A device opening the app from the shop's main computer (http://192.168.1.10:7400) is not a
 // "secure" page to the browser, which then leaves out crypto.randomUUID. The till makes its sale
@@ -21,6 +23,7 @@ if (typeof crypto !== "undefined" && !crypto.randomUUID) {
   });
 }
 
+installMotion();
 if (import.meta.env.VITE_DEMO !== "1" && import.meta.env.VITE_LOCAL !== "1") registerSW({ immediate: true });
 const render = () =>
   createRoot(document.getElementById("root")!).render(
