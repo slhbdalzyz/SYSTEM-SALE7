@@ -36,6 +36,7 @@ import { LoanDialog } from "./loans";
 import { CarBox, CarDialog, ContainersDialog, PourDialog, TechDialog, available, keepCar, keepPours, loadOil, loadTechs, printLooseLabel, type LocalOil, type OilChange, type Technician } from "./oils";
 import { groupPours, litres, oilSettingsSchema, type LineTech } from "@pos/shared";
 import type { LoanMoveKind } from "../localdb";
+import { useBump } from "../motion";
 
 type Dialog =
   | { kind: "pay" }
@@ -1066,6 +1067,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
   }
 
   const grand = exchange ? Math.max(0, totals.total - exchange.creditMinor) : totals.total;
+  const grandBump = useBump(grand);
   const btns = tillButtons(layoutSet, layout).map((b) => buttonFor(b)).filter(Boolean);
   const short = frame.collapseKeys && !moreKeys && btns.length > 5;
   /** The screen's parts, placed by the frame the owner picked. */
@@ -1232,7 +1234,7 @@ export function Cashier({ go }: { go: (s: Screen) => void }) {
                 {totals.total < exchange.creditMinor && lines.length > 0 && <div className="line"><span>يرجع للزبون</span><span className="num">{formatMoney(exchange.creditMinor - totals.total)}</span></div>}
               </>
             )}
-            <div className="grand num">{formatMoney(exchange ? Math.max(0, totals.total - exchange.creditMinor) : totals.total)}</div>
+            <div className={`grand num ${grandBump}`}>{formatMoney(exchange ? Math.max(0, totals.total - exchange.creditMinor) : totals.total)}</div>
             {exchange && <button className="ghost" onClick={cancelExchange}>إلغاء التبديل ورجّع الفلوس</button>}
             {spec.fastCash && !exchange && lines.length > 0 && shift && (
               <div className="fast-cash" role="group" aria-label="دفع كاش سريع">

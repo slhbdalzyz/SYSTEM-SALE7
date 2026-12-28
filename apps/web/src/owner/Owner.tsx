@@ -1,5 +1,6 @@
 import { OpenShifts } from "../admin/ShiftCard";
 import { THEME_LABEL, useAppTheme } from "../theme";
+import { CountUp, MOTION_LABEL, useMotionLevel } from "../motion";
 import { useCallback, useEffect, useState } from "react";
 import { formatMoney, formatQty, shopModules } from "@pos/shared";
 import { api, ApiError } from "../api";
@@ -61,6 +62,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
   const [unread, setUnread] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [theme, nextTheme] = useAppTheme();
+  const [motion, nextMotion] = useMotionLevel();
 
   const logout = useCallback(() => {
     session.adminToken = null;
@@ -115,7 +117,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
           🔔{unread > 0 && <span className="dot num">{unread > 99 ? "99+" : unread}</span>}
         </button>
       </header>
-      <main className="owner-main">
+      <main className="owner-main page-enter" key={tab}>
         {tab === "home" && me.user.role === "owner" && <PendingDevices call={call} />}
         {tab === "home" && (me.user.role === "owner" || me.user.permissions?.includes("money")) && shopModules(me.tenant.business_type, me.tenant.settings?.modules).loans && <PhoneLoans call={call} shopName={me.tenant.name} />}
         {tab === "home" && <Home call={call} storeId={current} onUnread={setUnread} />}
@@ -130,6 +132,7 @@ export function Owner({ go }: { go: (s: Screen) => void }) {
             {me.user.role === "owner" && <><DeviceAccess call={call} stores={open} /><BackupCard /><RestoreCard /></>}
             <div className="card stack">
               <b>{me.user.name}</b>
+              <button onClick={nextMotion} title="اضغط للتبديل">{MOTION_LABEL[motion]}</button>
               <button onClick={full}>الإدارة الكاملة (الأصناف، المشتريات، الموظفين…)</button>
               {session.deviceToken && <button onClick={() => go("pin")}>شاشة الكاشير</button>}
               <button className="danger" onClick={logout}>خروج</button>
@@ -194,15 +197,15 @@ function Home({ call, storeId, onUnread }: { call: Call; storeId: string | null;
       {error && <div className="error">{error}</div>}
       <section className="hero">
         <span>مبيعات اليوم</span>
-        <b className="num">{formatMoney(t.totalMinor)}</b>
+        <b className="num"><CountUp value={t.totalMinor} format={formatMoney} /></b>
         <span className="small">
           أمس لين نفس الوقت <span className="num">{formatMoney(t.yesterdayUntilNowMinor)}</span> <Change now={t.totalMinor} then={t.yesterdayUntilNowMinor} />
         </span>
       </section>
       <div className="tiles">
-        <div className="tile"><span className="muted">الفواتير</span><b className="num">{t.salesCount}</b></div>
+        <div className="tile"><span className="muted">الفواتير</span><b className="num"><CountUp value={t.salesCount} /></b></div>
         <div className="tile"><span className="muted">متوسط الفاتورة</span><b className="num">{formatMoney(t.avgMinor)}</b></div>
-        <div className="tile"><span className="muted">الربح بعد التكلفة</span><b className="num">{formatMoney(t.profitMinor)}</b></div>
+        <div className="tile"><span className="muted">الربح بعد التكلفة</span><b className="num"><CountUp value={t.profitMinor} format={formatMoney} /></b></div>
         <div className="tile"><span className="muted">الصافي بعد المصاريف</span><b className={`num${t.netMinor < 0 ? " neg" : ""}`}>{formatMoney(t.netMinor)}</b></div>
       </div>
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { THEME_LABEL, useAppTheme } from "../theme";
+import { MOTION_LABEL, useMotionLevel } from "../motion";
 import { api, ApiError, LOCAL } from "../api";
 import { session, supportMode } from "../session";
 import type { Screen } from "../App";
@@ -117,6 +118,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
   };
 
   const [theme, nextTheme] = useAppTheme();
+  const [motion, nextMotion] = useMotionLevel();
   const logout = useCallback(() => {
     session.adminToken = null;
     go(session.deviceToken ? "pin" : "setup");
@@ -225,6 +227,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
           <h1>{TABS[shown][0]} {TABS[shown][1]}</h1>
           <span className="spacer" />
           <button className="ghost" onClick={nextTheme} title="لون الشاشة: اضغط للتبديل">{THEME_LABEL[theme]}</button>
+          <button className="ghost" onClick={nextMotion} title={`${MOTION_LABEL[motion]}: اضغط للتبديل`} aria-label={MOTION_LABEL[motion]}>{MOTION_LABEL[motion].split(" ")[0]}</button>
           {can("reports") && <button onClick={() => { setPreferredView("owner"); go("owner"); }}>📱 عرض التلفون</button>}
           {session.deviceToken && !supportMode() && <button className="primary" onClick={() => go("pin")}>🛒 شاشة الكاشير</button>}
         </header>
@@ -238,7 +241,7 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
         )}
         {LOCAL && isOwner && <AppUpdate call={call} />}
         <Announcements call={call} />
-        <div className="stack" key={store.id}>
+        <div className="stack page-enter" key={`${store.id}:${shown}`}>
           {shown === "home" && <Home call={call} storeId={store.id} userName={me.user.name} open={setTab} openReport={(f) => { setReportFav(f); setTab("reports"); }} />}
           {shown === "reports" && <Reports key={reportFav?.id ?? "reports"} call={call} storeId={store.id} stores={open} fav={reportFav} shopName={me.tenant.name} />}
           {shown === "products" && <Products call={call} storeId={store.id} mods={mods} onLabels={(d) => { setLabelDraft(d); setTab("labels"); }} />}
