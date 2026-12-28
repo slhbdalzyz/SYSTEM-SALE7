@@ -7,6 +7,7 @@ import { session } from "./session";
 import type { Screen } from "./App";
 import { prefersOwnerView } from "./owner/Owner";
 import { JoinShop, PairDevice, hasPendingJoin } from "./pos/JoinShop";
+import { addPasskey, declinePasskeyOffer, passkeyOnThisDevice, passkeySupported, shouldOfferPasskey, signInWithPasskey } from "./passkey";
 
 const FEATURES: [string, string, string][] = [
   ["🛒", "كاشير سريع", "باركود، ميزان، عروض، تعليق فواتير، واختصارات لوحة المفاتيح"],
@@ -135,6 +136,47 @@ function Login({ go, onRegister, onBack, onCashier }: { go: (s: Screen) => void;
   const [code, setCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [finger, setFinger] = useState(false);
+  const [offer, setOffer] = useState(false);
+  useEffect(() => void passkeySupported().then(setFinger), []);
+  const enter = () => go(prefersOwnerView() ? "owner" : "admin");
+  async function byFinger() {
+    setBusy(true);
+    setError(null);
+    try {
+      session.adminToken = await signInWithPasskey();
+      enter();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function turnOn() {
+    setBusy(true);
+    setError(null);
+    try {
+      await addPasskey(session.adminToken);
+      enter();
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+  if (offer) {
+    return (
+      <div className="center">
+        <div className="card stack" style={{ width: "min(420px, 100%)", textAlign: "center" }}>
+          <div className="finger-mark" aria-hidden>👆</div>
+          <h2 style={{ margin: 0 }}>تبي تدخل بالبصمة المرة الجاية؟</h2>
+          <p className="muted" style={{ margin: 0 }}>بدل البريد وكلمة السر، تحط إصبعك (أو وجهك) وتدخل. البصمة تبقى في جهازك وما تطلعش منه.</p>
+          {error && <div className="error">{error}</div>}
+          <button className="primary big" disabled={busy} onClick={turnOn}>👆 فعّل البصمة</button>
+          <button className="ghost" disabled={busy} onClick={() => { declinePasskeyOffer(); enter(); }}>مش توا</button>
+        </div>
+      </div>
+    );
+  }
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -147,19 +189,25 @@ function Login({ go, onRegister, onBack, onCashier }: { go: (s: Screen) => void;
         return;
       }
       session.adminToken = r.token;
-      go(prefersOwnerView() ? "owner" : "admin");
+      // A device with a fingerprint reader: offer it once, so next time no password is typed.
+      if (finger && shouldOfferPasskey()) setOffer(true);
+      else enter();
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   }
+  const fingerButton = finger && code === null && (
+    <button type="button" className={`finger-btn${passkeyOnThisDevice() ? " primary big" : ""}`} disabled={busy} onClick={byFinger}>👆 دخول بالبصمة</button>
+  );
   return (
     <div className="center">
       <form className="card stack" style={{ width: "min(420px, 100%)" }} onSubmit={submit}>
         {onBack && <button type="button" className="ghost back" onClick={onBack}>→ رجوع</button>}
         <h1 style={{ margin: 0 }}>دخول</h1>
-        <label>البريد الإلكتروني<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required autoFocus /></label>
+        {passkeyOnThisDevice() && fingerButton && <>{fingerButton}<div className="or-line"><span>أو بالبريد وكلمة السر</span></div></>}
+        <label>البريد الإلكتروني<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required autoFocus={!passkeyOnThisDevice()} autoComplete="username webauthn" /></label>
         <label>كلمة السر<input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required disabled={code !== null} /></label>
         {code !== null && (
           <label>🔐 رمز التحقق من تطبيق المصادقة
@@ -168,6 +216,7 @@ function Login({ go, onRegister, onBack, onCashier }: { go: (s: Screen) => void;
         )}
         {error && <div className="error">{error}</div>}
         <button className="primary big" disabled={busy || (code !== null && code.length !== 6)}>{code !== null ? "تأكيد" : "دخول"}</button>
+        {!passkeyOnThisDevice() && fingerButton}
         <p className="muted" style={{ margin: 0, fontSize: ".85rem" }}>بعد الدخول تقدر تعتمد هذا الجهاز ككاشير من صفحة «الأجهزة».</p>
         {onCashier && <button type="button" onClick={onCashier}>🧑‍💼 أنا كاشير وصاحب المحل مش موجود</button>}
         {onRegister && <div className="row"><span className="muted">ما عندكش حساب؟</span><button type="button" className="ghost" onClick={onRegister}>سجّل محلك</button></div>}

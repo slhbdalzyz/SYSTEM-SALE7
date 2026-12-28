@@ -7,6 +7,7 @@ import { ZodError } from "zod";
 import type { Db } from "./db";
 import { HttpError, type TokenPayload } from "./auth";
 import { authRoutes } from "./routes/auth";
+import { passkeyRoutes } from "./routes/passkeys";
 import { adminRoutes } from "./routes/admin";
 import { catalogRoutes } from "./routes/catalog";
 import { salesRoutes } from "./routes/sales";
@@ -128,6 +129,7 @@ export async function buildApp(opts: AppOptions) {
     await checkTokenRules(opts.db, req.method, req.url, () => req.jwtVerify<TokenPayload>());
   });
   await app.register(authRoutes);
+  await app.register(passkeyRoutes);
   await app.register(adminRoutes);
   await app.register(catalogRoutes);
   await app.register(salesRoutes);

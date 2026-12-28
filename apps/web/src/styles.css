@@ -1151,3 +1151,11 @@ html.app-dark .ticket.ready { background: #0f3324; }
 .car-card.due { border-inline-start-color: #dc2626; }
 .rate-cell { gap: 4px; flex-wrap: nowrap; }
 .rate-cell input { width: 96px; }
+
+/* Sign-in with the fingerprint */
+.finger-btn { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.finger-mark { font-size: 3rem; line-height: 1; margin: 4px auto; width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--brand) 12%, transparent); animation: finger-pulse 1.8s ease-in-out infinite; }
+@keyframes finger-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 35%, transparent); } 50% { box-shadow: 0 0 0 14px transparent; } }
+@media (prefers-reduced-motion: reduce) { .finger-mark { animation: none; } }
+.or-line { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .85rem; }
+.or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px solid var(--line); }

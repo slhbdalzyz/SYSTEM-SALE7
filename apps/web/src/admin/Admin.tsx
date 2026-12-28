@@ -45,6 +45,7 @@ import { Counts } from "./Counts";
 import { Zakat } from "./Zakat";
 import { AuditLog } from "./AuditLog";
 import { SecurityCard } from "./Security";
+import { PasskeyCard } from "./Passkeys";
 import { FromPaper } from "./FromPaper";
 import { ROLE_NAMES, shopModules, type Feature, type ModuleKey, type Permission, type ReportFav } from "@pos/shared";
 import { Features } from "./Features";
@@ -267,8 +268,8 @@ export function Admin({ go }: { go: (s: Screen) => void }) {
           {shown === "customers" && <Customers call={call} isOwner={me.user.role === "owner"} tiers={mods.tiers} />}
           {shown === "invoices" && <Invoices call={call} storeId={store.id} stores={open} />}
           {shown === "settings" && <><ShopSettings call={call} storeName={store.name} onSaved={loadMe} openAlerts={() => setTab("alerts")} /><PayMethodsCard call={call} /><TillLayoutCard call={call} businessType={me.tenant.business_type} />
-              <DisplayAdsCard call={call} /><ShiftCard call={call} />{me.tenant.features?.loyalty !== false && <LoyaltyCard call={call} isOwner={me.user.role === "owner"} />}<SecurityCard call={call} /></>}
-          {shown === "mypay" && !can("settings") && <SecurityCard call={call} />}
+              <DisplayAdsCard call={call} /><ShiftCard call={call} />{me.tenant.features?.loyalty !== false && <LoyaltyCard call={call} isOwner={me.user.role === "owner"} />}<SecurityCard call={call} /><PasskeyCard call={call} /></>}
+          {shown === "mypay" && !can("settings") && <><SecurityCard call={call} /><PasskeyCard call={call} /></>}
           {shown === "alerts" && <><Alerts call={call} /><AlertSettings call={call} isOwner={isOwner} /></>}
           {shown === "expenses" && <Expenses call={call} storeId={store.id} stores={open} />}
           {shown === "backup" && (isOwner ? (
