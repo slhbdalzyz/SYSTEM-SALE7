@@ -3,7 +3,8 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { audit, inTx, type Tx } from "../db";
 import { HttpError, requireRole } from "../auth";
-import { BACKUP_TABLES } from "./owner";
+import { isLocal } from "../edition";
+import { BACKUP_TABLES, ownRows } from "./owner";
 import { CARRIED } from "./reset";
 import { FLOWS } from "./money";
 
@@ -23,15 +24,22 @@ import { FLOWS } from "./money";
  *  - branches, staff and tills that exist now but not in the file. They are kept (only updated
  *    from the file), because tills and logins depend on them.
  * Everything else (catalog, sales, stock, customers and their points, suppliers, purchases,
- * transfers, offers, expenses, alerts) is replaced by the file's copy.
+ * transfers, offers, expenses, alerts) is replaced by the file's copy. A file made before
+ * some tables went into backups (LATER) leaves those as they are.
+ *
+ * Moving a shop between the online edition and the Windows one is the same restore, with a file
+ * whose shop has another id. It is taken by a shop that is still empty, which then remembers whose
+ * file it took and accepts that shop's later files too; see bindMoved.
  */
 
 /** Kept and updated from the file, never deleted. */
-const MERGE = ["stores", "users", "devices"];
+const MERGE = ["stores", "bank_accounts", "users", "devices"];
+/** Not in the first backups: a file without them says nothing about them, so they are not emptied. */
+const LATER = ["dining_tables", "unit_prices", "recipe_lines", "stock_counts", "stock_count_lines", "breakdowns", "breakdown_lines", "drawer_moves", "bank_reconciliations", "money_cleared", "zakat_reports"];
 /** Never restored from a file. */
 const SKIP = ["tenants", "subscription_payments", "audit_log"];
 /** The only shop settings a file may change. */
-const TENANT_COLS = ["name", "currency", "business_type", "phone", "alert_settings", "settings", "loyalty", "display_ads"];
+const TENANT_COLS = ["name", "currency", "business_type", "phone", "alert_settings", "settings", "loyalty", "display_ads", "zakat_settings"];
 
 const REPLACE = BACKUP_TABLES.filter((t) => !MERGE.includes(t.name) && !SKIP.includes(t.name));
 const RESTORED = BACKUP_TABLES.filter((t) => !SKIP.includes(t.name) || t.name === "tenants");
@@ -45,24 +53,27 @@ const MAX_ROWS = 5_000_000;
 export const PARTS = ["products", "customers", "suppliers", "moves"] as const;
 type Part = (typeof PARTS)[number];
 const PART_TABLES: Record<Part, string[]> = {
-  products: ["categories", "products", "product_units", "barcodes", "quick_groups", "quick_keys", "offers", "kits", "technician_rates"],
+  products: ["categories", "products", "product_units", "unit_prices", "recipe_lines", "barcodes", "quick_groups", "quick_keys", "offers", "kits", "technician_rates"],
   customers: ["customers"],
   suppliers: ["suppliers"],
   moves: [
     "shifts", "sales", "sale_lines", "payments", "loyalty_entries", "customer_payments", "purchase_invoices", "purchase_lines",
-    "supplier_payments", "stock_transfers", "stock_transfer_lines", "stock_movements", "product_serials", "repairs", "quotes",
-    "installment_plans", "expenses", "payroll_months", "payroll_entries", "money_movements", "loans", "loan_moves", "alerts",
+    "supplier_payments", "stock_transfers", "stock_transfer_lines", "stock_movements", "stock_counts", "stock_count_lines", "breakdowns", "breakdown_lines", "product_serials", "repairs", "quotes",
+    "installment_plans", "expenses", "payroll_months", "payroll_entries", "money_movements", "drawer_moves", "bank_reconciliations", "money_cleared", "zakat_reports", "loans", "loan_moves", "alerts",
     "oil_containers", "oil_pours", "pack_counts", "cars", "car_visits", "technician_shares",
   ],
 };
 
-const manifestSchema = z.object({
+export const manifestSchema = z.object({
   format: z.literal("pos-backup-1"),
+  edition: z.enum(["cloud", "local"]).optional(),
   schema: z.string().max(100).nullable(),
   tenantId: z.string().uuid(),
   createdAt: z.string().datetime(),
   tables: z.array(z.object({ name: z.string().max(64), rows: z.number().int().min(0) })).max(100),
 });
+
+export type Manifest = z.infer<typeof manifestSchema>;
 
 const q = (c: string) => `"${c.replace(/"/g, '""')}"`;
 
@@ -72,7 +83,7 @@ export async function restoreRoutes(app: FastifyInstance) {
   async function job(id: string, tid: string) {
     const r = await app.db.query(`SELECT id, manifest, user_id FROM restore_jobs WHERE id = $1 AND tenant_id = $2`, [id, tid]);
     if (!r.rowCount) throw new HttpError(404, "عملية الاسترجاع غير موجودة، ابدا من جديد");
-    return r.rows[0] as { id: string; manifest: z.infer<typeof manifestSchema>; user_id: string };
+    return r.rows[0] as { id: string; manifest: Manifest; user_id: string };
   }
 
   async function stagedCounts(id: string) {
@@ -85,7 +96,11 @@ export async function restoreRoutes(app: FastifyInstance) {
     const parsed = manifestSchema.safeParse((req.body as { manifest?: unknown })?.manifest);
     if (!parsed.success) throw new HttpError(400, "الملف هذا مش نسخة احتياطية من النظام");
     const m = parsed.data;
-    if (m.tenantId !== req.user.tid) throw new HttpError(400, "النسخة هذي لمحل ثاني، وما تنفعش هنا");
+    if (m.tenantId !== req.user.tid) {
+      // Its own account is still here: the file goes there, not into a second shop beside it.
+      if ((await app.db.query(`SELECT 1 FROM tenants WHERE id = $1`, [m.tenantId])).rowCount) throw new HttpError(400, "النسخة هذي لمحل ثاني مسجّل هنا. ادخل بحساب المحل هذاك وارفع الملف فيه");
+      if (!(await takesFrom(app.db, req.user.tid, m.tenantId))) throw new HttpError(400, OTHER_SHOP);
+    }
     const v = (await app.db.query(`SELECT max(name) AS v FROM schema_migrations`)).rows[0].v as string | null;
     if (m.schema && v && m.schema > v) throw new HttpError(400, "النسخة هذي من إصدار أحدث من النظام. حدّث النظام قبل");
     if (m.tables.reduce((a, t) => a + t.rows, 0) > MAX_ROWS) throw new HttpError(400, "النسخة كبيرة برشا");
@@ -128,6 +143,7 @@ export async function restoreRoutes(app: FastifyInstance) {
 
     const tid = req.user.tid;
     if (parts?.length) {
+      if (j.manifest.tenantId !== tid) throw new HttpError(400, "الملف هذا من محل ثاني: ينتقل كامل بس، مش جزء منه");
       const added = await inTx(app.db, (tx) => restoreParts(tx, id, tid, req.user.sub, parts, j.manifest.createdAt)).catch((e: { code?: string }) => {
         if (e instanceof HttpError) throw e;
         if (e.code && /^23/.test(e.code)) throw new HttpError(400, `ما قدرناش نرجّعوا الجزء هذا: البيانات فيها تعارض (${e.code}). ما تغيّر شي`);
@@ -135,26 +151,7 @@ export async function restoreRoutes(app: FastifyInstance) {
       });
       return { ok: true, rows: added };
     }
-    const counts = await inTx(app.db, async (tx) => {
-      await tx.query(`SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE`, [tid]);
-      const cols = await columns(tx);
-
-      for (const t of [...REPLACE].reverse()) await tx.query(`DELETE FROM ${t.name} WHERE tenant_id = $1`, [tid]);
-
-      await restoreTenant(tx, id, tid);
-      const out: Record<string, number> = {};
-      for (const t of BACKUP_TABLES) {
-        if (SKIP.includes(t.name) || !staged[t.name]) continue;
-        out[t.name] = await load(tx, id, tid, t, cols[t.name] ?? [], MERGE.includes(t.name));
-      }
-      // Whoever restores stays the owner, whatever the file says about them.
-      await tx.query(`UPDATE users SET role = 'owner', active = true WHERE id = $1`, [req.user.sub]);
-      await sameShopOnly(tx, tid);
-      await tx.query(`UPDATE tenants SET restored_at = now() WHERE id = $1`, [tid]);
-      await audit(tx, { tenantId: tid, userId: req.user.sub, action: "backup.restore", data: { backupCreatedAt: j.manifest.createdAt, rows: out } });
-      await tx.query(`DELETE FROM restore_jobs WHERE id = $1`, [id]);
-      return out;
-    }).catch((e: { code?: string; message?: string }) => {
+    const counts = await inTx(app.db, (tx) => restoreWhole(tx, id, tid, req.user.sub, j.manifest)).catch((e: { code?: string; message?: string }) => {
       if (e instanceof HttpError) throw e;
       // Constraint errors: the file disagrees with this shop's data (or was edited by hand).
       if (e.code && /^23/.test(e.code)) throw new HttpError(400, `ما قدرناش نرجّعوا النسخة: البيانات فيها تعارض (${e.code}). ما تغيّر شي`);
@@ -168,6 +165,108 @@ export async function restoreRoutes(app: FastifyInstance) {
     await app.db.query(`DELETE FROM restore_jobs WHERE id = $1 AND tenant_id = $2`, [id, req.user.tid]);
     return { ok: true };
   });
+}
+
+const OTHER_SHOP = "النسخة هذي لمحل ثاني، والمحل هذا فيه بيانات. لو تبي تنقل محلك هنا، سجّل محل جديد وارفع الملف فيه قبل ما تدخّل أي شي، أو صفّر المحل من «بداية جديدة» واختار تصفير كل شي";
+
+interface MovedFrom { tenantId: string; ids: Record<string, string> }
+
+/** Whether this shop may take another shop's file: it took that shop's file before, or it is still empty. */
+async function takesFrom(db: { query: Tx["query"] }, tid: string, from: string): Promise<boolean> {
+  const t = (await db.query(`SELECT moved_from FROM tenants WHERE id = $1`, [tid])).rows[0] as { moved_from: MovedFrom | null } | undefined;
+  if (t?.moved_from?.tenantId === from) return true;
+  for (const table of ["products", "customers", "suppliers", "sales", "purchase_invoices", "expenses", "money_movements", "shifts"]) {
+    if ((await db.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1 LIMIT 1`, [tid])).rowCount) return false;
+  }
+  return true;
+}
+
+/**
+ * Makes a moved-in file this shop's own. The new shop already has an owner and a first branch: the
+ * file's owner and first branch become those, everywhere they are named, instead of a second pair.
+ */
+async function bindMoved(tx: Tx, job: string, tid: string, ownerId: string, m: Manifest) {
+  if (m.tenantId === tid) return;
+  if (!(await takesFrom(tx, tid, m.tenantId))) throw new HttpError(400, OTHER_SHOP);
+  const before = (await tx.query(`SELECT moved_from FROM tenants WHERE id = $1`, [tid])).rows[0].moved_from as MovedFrom | null;
+  let ids = before?.tenantId === m.tenantId ? before.ids : null;
+  if (!ids) {
+    ids = {};
+    const first = async (tbl: string, where: string) =>
+      (await tx.query(`SELECT row->>'id' AS id FROM restore_rows WHERE job_id = $1 AND tbl = $2 AND ${where} ORDER BY (row->>'active')::boolean DESC, (row->>'created_at')::timestamptz LIMIT 1`, [job, tbl])).rows[0]?.id as string | undefined;
+    const owner = await first("users", "row->>'role' = 'owner'");
+    if (owner && owner !== ownerId) ids[owner] = ownerId;
+    const branch = await first("stores", "true");
+    const mine = (await tx.query(`SELECT id FROM stores WHERE tenant_id = $1 ORDER BY active DESC, created_at LIMIT 1`, [tid])).rows[0]?.id as string | undefined;
+    if (branch && mine && branch !== mine) ids[branch] = mine;
+  }
+  for (const [from, to] of Object.entries(ids)) {
+    await tx.query(`UPDATE restore_rows SET row = replace(row::text, $2, $3)::jsonb WHERE job_id = $1 AND row::text LIKE '%' || $2 || '%'`, [job, from, to]);
+  }
+  await tx.query(`UPDATE tenants SET moved_from = $2 WHERE id = $1`, [tid, { tenantId: m.tenantId, ids }]);
+}
+
+/** Swaps the shop's data for the staged file's, whole, in the caller's transaction. */
+export async function restoreWhole(tx: Tx, job: string, tid: string, ownerId: string, m: Manifest): Promise<Record<string, number>> {
+  await tx.query(`SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE`, [tid]);
+  // From another shop's id, or this shop's own file coming back from the other edition.
+  const moved = m.tenantId !== tid || (!!m.edition && m.edition !== (isLocal() ? "local" : "cloud"));
+  await bindMoved(tx, job, tid, ownerId, m);
+  const cols = await columns(tx);
+  const inFile = new Set(m.tables.map((t) => t.name));
+
+  // Links to a table that is filled later (an invoice to the quote it was made from, when the quote
+  // also points at the invoice): undone before emptying, and put back once both are in.
+  const order = BACKUP_TABLES.map((t) => t.name);
+  const later = (await foreignKeys(tx)).filter((f) => order.includes(f.child) && order.indexOf(f.parent) > order.indexOf(f.child));
+  for (const f of later) await tx.query(`UPDATE ${f.child} SET ${q(f.col)} = NULL WHERE tenant_id = $1 AND ${q(f.col)} IS NOT NULL`, [tid]);
+  for (const t of [...REPLACE].reverse()) if (inFile.has(t.name) || !LATER.includes(t.name)) await tx.query(`DELETE FROM ${t.name} WHERE ${ownRows(t)}`, [tid]);
+  // One default bank account at a time: the file says which.
+  if (inFile.has("bank_accounts")) await tx.query(`UPDATE bank_accounts SET is_default = false WHERE tenant_id = $1`, [tid]);
+  // A till added here since, under a number the file gives to another till, steps aside.
+  await tx.query(
+    `UPDATE devices d SET active = false, prefix = d.prefix || '-' || left(d.id::text, 4) WHERE d.tenant_id = $1
+        AND EXISTS (SELECT 1 FROM restore_rows s WHERE s.job_id = $2 AND s.tbl = 'devices' AND s.row->>'prefix' = d.prefix AND s.row->>'id' <> d.id::text)`,
+    [tid, job],
+  );
+  if (moved) {
+    // An email signs in to one account only: one already used here by someone else is left out.
+    await tx.query(
+      `UPDATE restore_rows s SET row = jsonb_set(s.row, '{email}', 'null') WHERE s.job_id = $1 AND s.tbl = 'users'
+          AND EXISTS (SELECT 1 FROM users u WHERE u.email = lower(s.row->>'email') AND u.id::text <> s.row->>'id')`,
+      [job],
+    );
+    // The tills of the other edition are not connected here: they stay in the history, switched off.
+    await tx.query(
+      `UPDATE restore_rows s SET row = jsonb_set(s.row, '{active}', 'false') WHERE s.job_id = $1 AND s.tbl = 'devices'
+          AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id::text = s.row->>'id')`,
+      [job],
+    );
+  }
+
+  await restoreTenant(tx, job, tid);
+  const staged = new Set((await tx.query(`SELECT DISTINCT tbl FROM restore_rows WHERE job_id = $1`, [job])).rows.map((r) => r.tbl as string));
+  const out: Record<string, number> = {};
+  for (const t of BACKUP_TABLES) {
+    if (SKIP.includes(t.name) || !staged.has(t.name)) continue;
+    // Who signs in with what, and which tills are on, is this edition's own.
+    const keep = moved ? { users: ["email"], devices: ["active"] }[t.name] : undefined;
+    out[t.name] = await load(tx, job, tid, t, cols[t.name] ?? [], MERGE.includes(t.name), keep, later.filter((f) => f.child === t.name).map((f) => f.col));
+  }
+  for (const f of later) {
+    await tx.query(
+      `UPDATE ${f.child} x SET ${q(f.col)} = (s.row->>'${f.col}')::uuid FROM restore_rows s
+        WHERE s.job_id = $1 AND s.tbl = $3 AND s.row->>'${f.col}' IS NOT NULL AND x.id = (s.row->>'id')::uuid AND x.tenant_id = $2`,
+      [job, tid, f.child],
+    );
+  }
+  // Whoever restores stays the owner, whatever the file says about them.
+  await tx.query(`UPDATE users SET role = 'owner', active = true WHERE id = $1`, [ownerId]);
+  await sameShopOnly(tx, tid);
+  await tx.query(`UPDATE tenants SET restored_at = now() WHERE id = $1`, [tid]);
+  await audit(tx, { tenantId: tid, userId: ownerId, action: "backup.restore", data: { backupCreatedAt: m.createdAt, ...(moved ? { movedFrom: { tenantId: m.tenantId, edition: m.edition ?? null } } : {}), rows: out } });
+  await tx.query(`DELETE FROM restore_jobs WHERE id = $1`, [job]);
+  return out;
 }
 
 /** The current columns of each restored table, straight from the database. */
@@ -197,13 +296,14 @@ async function restoreTenant(tx: Tx, job: string, tid: string) {
  * that the file has are written, so an older backup fills new columns with their defaults. The
  * shop is forced to this one, secrets are never taken from a file, and alerts get new ids.
  */
-async function load(tx: Tx, job: string, tid: string, t: (typeof BACKUP_TABLES)[number], current: string[], merge: boolean): Promise<number> {
+async function load(tx: Tx, job: string, tid: string, t: (typeof BACKUP_TABLES)[number], current: string[], merge: boolean, keep: string[] = [], later: string[] = []): Promise<number> {
   const inFile = new Set(
     (await tx.query(`SELECT DISTINCT jsonb_object_keys(row) AS k FROM restore_rows WHERE job_id = $1 AND tbl = $2`, [job, t.name])).rows.map((x) => x.k as string),
   );
   const secrets = new Set(t.omit ?? []);
   let cols = current.filter((c) => (inFile.has(c) || c === "tenant_id") && !secrets.has(c));
   if (t.key === "bigint") cols = cols.filter((c) => c !== "id");
+  cols = cols.filter((c) => !later.includes(c));
   if (merge && !cols.includes("id")) throw new HttpError(400, "الملف هذا مش نسخة احتياطية صحيحة");
 
   const value = (c: string) => (c === "tenant_id" ? "$2::uuid" : `r.${q(c)}`);
@@ -217,9 +317,9 @@ async function load(tx: Tx, job: string, tid: string, t: (typeof BACKUP_TABLES)[
   let sql =
     `INSERT INTO ${t.name} (${insertCols.map(q).join(", ")}) ` +
     `SELECT ${values.join(", ")} FROM restore_rows s, jsonb_populate_record(null::${t.name}, s.row) r ` +
-    `WHERE s.job_id = $1 AND s.tbl = $3 ORDER BY s.seq`;
+    `WHERE s.job_id = $1 AND s.tbl = $3 AND $2::uuid IS NOT NULL ORDER BY s.seq`;
   if (merge) {
-    const upd = cols.filter((c) => c !== "id" && c !== "tenant_id");
+    const upd = cols.filter((c) => c !== "id" && c !== "tenant_id" && !keep.includes(c));
     sql += ` ON CONFLICT (id) DO UPDATE SET ${upd.length ? upd.map((c) => `${q(c)} = EXCLUDED.${q(c)}`).join(", ") : "id = EXCLUDED.id"} WHERE ${t.name}.tenant_id = $2`;
   }
   const r = await tx.query(sql, [job, tid, t.name]);
@@ -243,9 +343,10 @@ async function sameShopOnly(tx: Tx, tid: string) {
       WHERE c.contype = 'f' AND array_length(c.conkey, 1) = 1`,
   );
   for (const f of fks.rows as { child: string; col: string; parent: string; pcol: string }[]) {
-    if (!tables.includes(f.child) || !tables.includes(f.parent) || SKIP.includes(f.child) || f.parent === "tenants") continue;
+    const child = BACKUP_TABLES.find((t) => t.name === f.child);
+    if (!child || !tables.includes(f.parent) || SKIP.includes(f.child) || f.parent === "tenants") continue;
     const bad = await tx.query(
-      `SELECT 1 FROM ${f.child} x JOIN ${f.parent} p ON p.${q(f.pcol)} = x.${q(f.col)} WHERE x.tenant_id = $1 AND p.tenant_id <> $1 LIMIT 1`,
+      `SELECT 1 FROM ${f.child} x JOIN ${f.parent} p ON p.${q(f.pcol)} = x.${q(f.col)} WHERE x.${ownRows(child)} AND p.tenant_id <> $1 LIMIT 1`,
       [tid],
     );
     if (bad.rowCount) throw new HttpError(400, "النسخة فيها بيانات مش تابعة للمحل هذا");
@@ -459,6 +560,10 @@ async function loadMissing(tx: Tx, job: string, tid: string, t: (typeof BACKUP_T
     (await tx.query(`SELECT DISTINCT jsonb_object_keys(row) AS k FROM restore_rows WHERE job_id = $1 AND tbl = $2`, [job, t.name])).rows.map((x) => x.k as string),
   );
   if (!inFile.size) return 0;
+  // One default bank account: the one here stays it.
+  if (t.name === "bank_accounts") {
+    await tx.query(`UPDATE restore_rows SET row = jsonb_set(row, '{is_default}', 'false') WHERE job_id = $1 AND tbl = 'bank_accounts' AND EXISTS (SELECT 1 FROM bank_accounts WHERE tenant_id = $2 AND is_default)`, [job, tid]);
+  }
   const secrets = new Set(t.omit ?? []);
   let cols = current.filter((c) => (inFile.has(c) || c === "tenant_id") && !secrets.has(c));
   if (t.key === "bigint") cols = cols.filter((c) => c !== "id");
@@ -471,7 +576,7 @@ async function loadMissing(tx: Tx, job: string, tid: string, t: (typeof BACKUP_T
   const r = await tx.query(
     `INSERT INTO ${t.name} (${insertCols.map(q).join(", ")}) ` +
       `SELECT ${values.join(", ")} FROM restore_rows s, jsonb_populate_record(null::${t.name}, s.row) r ` +
-      `WHERE s.job_id = $1 AND s.tbl = $3 ORDER BY s.seq ON CONFLICT DO NOTHING`,
+      `WHERE s.job_id = $1 AND s.tbl = $3 AND $2::uuid IS NOT NULL ORDER BY s.seq ON CONFLICT DO NOTHING`,
     [job, tid, t.name],
   );
   return r.rowCount ?? 0;

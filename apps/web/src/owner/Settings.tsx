@@ -215,7 +215,7 @@ export function RestoreCard({ partsOnly = false }: { partsOnly?: boolean } = {})
       <span className="muted small">
         {partsOnly
           ? "ترجّع جزء بس من ملف نسخة احتياطية (ملف .ndjson.gz اللي ينزل قبل التصفير)، ويتزاد على اللي عندك بدون ما يمسح شي."
-          : "لو صار مشكل، رجّع بيانات المحل من ملف نسخة احتياطية نزّلته قبل، كامل أو جزء منه بس."}
+          : "لو صار مشكل، رجّع بيانات المحل من ملف نسخة احتياطية نزّلته قبل، كامل أو جزء منه بس. وبنفس الطريقة تجيب محلك من نسخة الويندوز: ارفع هنا «ملف النقل للنت» اللي نزّلته منها."}
       </span>
       <input type="file" accept=".gz,.ndjson,application/gzip,application/x-ndjson" disabled={!!busy} onChange={(e) => pick(e.target.files?.[0])} />
       {m && (
@@ -245,6 +245,7 @@ export function RestoreCard({ partsOnly = false }: { partsOnly?: boolean } = {})
             <div className="notice">
               الاسترجاع يرجّع المحل زي ما كان في التاريخ هذا: أي مبيعات أو أصناف أو مشتريات صارت بعده تنمسح.
               قبل ما تبدا، تأكد إن كل أجهزة الكاشير متصلة وبعتت مبيعاتها. كلمات السر والاشتراك ما يتغيروش.
+              {m.edition === "local" && " الملف جاي من نسخة الويندوز: كاشيرات الويندوز يبقوا في السجل بس، والعامل الجديد يحتاج رقم سري من «الموظفين»."}
             </div>
           )}
           <label className="check"><input type="checkbox" checked={saveFirst} disabled={!!busy || !!job} onChange={(e) => setSaveFirst(e.target.checked)} /> نزّل نسخة من البيانات الحالية قبل</label>

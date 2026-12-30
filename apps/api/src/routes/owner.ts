@@ -5,6 +5,7 @@ import { autoCloseShifts, openShifts } from "./shifts";
 import { checkDigest } from "./insights";
 import { checkExpirySoon } from "../expiry";
 import { audit, type Db } from "../db";
+import { isLocal } from "../edition";
 import { HttpError, authenticate, requirePerm, requireRole } from "../auth";
 import { checkDueLoans } from "./loans";
 import { DEFAULT_ALERT_SETTINGS, alertSettings, checkForgottenShifts, checkZakatDue, flushPushes, pushPublicKey } from "../alerts";
@@ -13,14 +14,28 @@ import { DEFAULT_ALERT_SETTINGS, alertSettings, checkForgottenShifts, checkZakat
  * Every table that holds a shop's data, in the order a restore would load them, with the
  * columns left out of a backup (secrets that only the server should ever hold).
  */
-export const BACKUP_TABLES: { name: string; key: "uuid" | "bigint"; omit?: string[]; own?: string }[] = [
+export interface BackupTable {
+  name: string;
+  /** How rows are told apart: by an id column, or ("text") by `rowKey`, for tables without one. */
+  key: "uuid" | "bigint" | "text";
+  rowKey?: string;
+  omit?: string[];
+  own?: string;
+  /** A table without tenant_id: its rows belong to the shop through this parent. */
+  via?: { table: string; col: string };
+}
+export const BACKUP_TABLES: BackupTable[] = [
   { name: "tenants", key: "uuid", own: "id" },
   { name: "stores", key: "uuid" },
+  { name: "bank_accounts", key: "uuid" },
+  { name: "dining_tables", key: "uuid" },
   { name: "users", key: "uuid", omit: ["password_hash", "pin_hash", "totp_secret", "totp_enabled"] },
   { name: "devices", key: "uuid", omit: ["token_hash"] },
   { name: "categories", key: "uuid" },
   { name: "products", key: "uuid" },
   { name: "product_units", key: "uuid" },
+  { name: "unit_prices", key: "text", rowKey: "unit_id::text || ':' || tier" },
+  { name: "recipe_lines", key: "text", rowKey: "product_id::text || ':' || ingredient_id::text" },
   { name: "barcodes", key: "uuid" },
   { name: "quick_groups", key: "uuid" },
   { name: "quick_keys", key: "uuid" },
@@ -40,6 +55,10 @@ export const BACKUP_TABLES: { name: string; key: "uuid" | "bigint"; omit?: strin
   { name: "stock_transfers", key: "uuid" },
   { name: "stock_transfer_lines", key: "uuid" },
   { name: "stock_movements", key: "uuid" },
+  { name: "stock_counts", key: "uuid" },
+  { name: "stock_count_lines", key: "text", rowKey: "count_id::text || ':' || product_id::text", via: { table: "stock_counts", col: "count_id" } },
+  { name: "breakdowns", key: "uuid" },
+  { name: "breakdown_lines", key: "text", rowKey: "breakdown_id::text || ':' || product_id::text", via: { table: "breakdowns", col: "breakdown_id" } },
   { name: "product_serials", key: "uuid" },
   { name: "repairs", key: "uuid" },
   { name: "quotes", key: "uuid" },
@@ -49,6 +68,10 @@ export const BACKUP_TABLES: { name: string; key: "uuid" | "bigint"; omit?: strin
   { name: "payroll_months", key: "uuid" },
   { name: "payroll_entries", key: "uuid" },
   { name: "money_movements", key: "uuid" },
+  { name: "drawer_moves", key: "uuid" },
+  { name: "bank_reconciliations", key: "uuid" },
+  { name: "money_cleared", key: "text", rowKey: "row_key" },
+  { name: "zakat_reports", key: "uuid" },
   { name: "loans", key: "uuid" },
   { name: "loan_moves", key: "uuid" },
   { name: "oil_containers", key: "uuid" },
@@ -61,6 +84,10 @@ export const BACKUP_TABLES: { name: string; key: "uuid" | "bigint"; omit?: strin
   { name: "alerts", key: "bigint" },
   { name: "audit_log", key: "bigint" },
 ];
+
+/** The rows of a table that belong to the shop in $1. */
+export const ownRows = (t: BackupTable) =>
+  t.via ? `${t.via.col} IN (SELECT id FROM ${t.via.table} WHERE tenant_id = $1)` : `${t.own ?? "tenant_id"} = $1`;
 
 const tzSchema = z.string().max(64).regex(/^[A-Za-z_]+(\/[A-Za-z_+-]+)*$/).default("Africa/Tripoli");
 
@@ -341,28 +368,30 @@ export async function ownerRoutes(app: FastifyInstance) {
 export async function backupManifest(db: Db, tid: string) {
   const counts = await Promise.all(
     BACKUP_TABLES.map(async (t) => {
-      const r = await db.query(`SELECT count(*)::int AS n FROM ${t.name} WHERE ${t.own ?? "tenant_id"} = $1`, [tid]);
+      const r = await db.query(`SELECT count(*)::int AS n FROM ${t.name} WHERE ${ownRows(t)}`, [tid]);
       return { name: t.name, rows: r.rows[0].n as number };
     }),
   );
   const v = (await db.query(`SELECT max(name) AS v FROM schema_migrations`).catch(() => ({ rows: [{ v: null }] }))).rows[0].v;
-  return { format: "pos-backup-1", schema: v, tenantId: tid, createdAt: new Date().toISOString(), tables: counts };
+  return { format: "pos-backup-1", edition: isLocal() ? "local" : "cloud", schema: v, tenantId: tid, createdAt: new Date().toISOString(), tables: counts };
 }
 
 /** One page of one table of a shop's backup. */
 export async function backupPage(db: Db, tid: string, params: unknown, query: unknown) {
   const { table } = z.object({ table: z.string() }).parse(params);
-  const q = z.object({ after: z.string().max(40).optional(), limit: z.coerce.number().int().min(1).max(2000).default(1000) }).parse(query);
+  const q = z.object({ after: z.string().max(120).optional(), limit: z.coerce.number().int().min(1).max(2000).default(1000) }).parse(query);
   const t = BACKUP_TABLES.find((x) => x.name === table);
   if (!t) throw new HttpError(404, "جدول غير معروف");
-  if (q.after && !(t.key === "bigint" ? /^\d+$/ : /^[0-9a-f-]{36}$/).test(q.after)) throw new HttpError(400, "بيانات غير صحيحة");
+  if (q.after && !{ bigint: /^\d+$/, uuid: /^[0-9a-f-]{36}$/, text: /^[\w:-]+$/ }[t.key].test(q.after)) throw new HttpError(400, "بيانات غير صحيحة");
+  const k = t.rowKey ? `(${t.rowKey})` : "id";
   const r = await db.query(
-    `SELECT * FROM ${t.name} WHERE ${t.own ?? "tenant_id"} = $1 AND ($2::${t.key} IS NULL OR id > $2::${t.key}) ORDER BY id LIMIT $3`,
+    `SELECT *, ${k} AS _key FROM ${t.name} WHERE ${ownRows(t)} AND ($2::${t.key} IS NULL OR ${k} > $2::${t.key}) ORDER BY ${k} LIMIT $3`,
     [tid, q.after ?? null, q.limit],
   );
+  const last = r.rows[r.rows.length - 1]?._key;
   const rows = r.rows.map((row) => {
-    for (const c of t.omit ?? []) delete row[c];
+    for (const c of [...(t.omit ?? []), "_key"]) delete row[c];
     return row;
   });
-  return { rows, next: rows.length === q.limit ? String(rows[rows.length - 1].id) : null };
+  return { rows, next: rows.length === q.limit ? String(last) : null };
 }
