@@ -7,7 +7,7 @@ import { db } from "./localdb";
 import { session } from "./session";
 import type { Screen } from "./App";
 import { TYPES } from "./Setup";
-import { RestoreUpload } from "./admin/LocalBackup";
+import { MoveIn, RestoreUpload } from "./admin/LocalBackup";
 import { invoke, isDesktopApp } from "./hardware/printer";
 import { becomeSecondTill, checkMain, findAgain, findMainPcs, leaveClientMode, mainPc, mainUrl, type MainPc } from "./mainPc";
 
@@ -153,6 +153,7 @@ function FirstRun({ go }: { go: (s: Screen) => void }) {
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [second, setSecond] = useState(false);
+  const [moving, setMoving] = useState(false);
   const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
   const STEPS = ["المحل", "حسابك"];
   const ok = [
@@ -191,6 +192,17 @@ function FirstRun({ go }: { go: (s: Screen) => void }) {
     }
   }
 
+  if (moving) {
+    return (
+      <div className="center">
+        <div className="card stack wizard">
+          <button type="button" className="ghost back" onClick={() => setMoving(false)}>→ رجوع</button>
+          <h1 style={{ margin: 0 }}>🔄 نقل محلك من نسخة النت</h1>
+          <MoveIn token={null} onDone={() => go("admin")} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="center">
       <form className="card stack wizard" onSubmit={submit}>
@@ -250,6 +262,9 @@ function FirstRun({ go }: { go: (s: Screen) => void }) {
           ) : (
             <div className="row"><span className="muted">نقلت من جهاز قديم؟</span><button type="button" className="ghost" onClick={() => setRestoring(true)}>استرجع نسخة احتياطية</button></div>
           )
+        )}
+        {step === 0 && !restoring && (
+          <div className="row"><span className="muted">محلك شغال على نسخة النت؟</span><button type="button" className="ghost" onClick={() => setMoving(true)}>🔄 انقله لهذا الجهاز</button></div>
         )}
       </form>
     </div>

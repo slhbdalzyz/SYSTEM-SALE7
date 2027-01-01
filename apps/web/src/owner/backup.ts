@@ -3,7 +3,7 @@
 import { api, ApiError } from "../api";
 import { isDesktopApp } from "../scale";
 
-interface Manifest { format: string; schema: string | null; tenantId: string; createdAt: string; tables: { name: string; rows: number }[] }
+interface Manifest { format: string; edition?: "cloud" | "local"; schema: string | null; tenantId: string; createdAt: string; tables: { name: string; rows: number }[] }
 
 /** `base` is where the backup is read from: the shop's own, or a shop's through the platform. */
 export async function buildBackup(token: string | null, onProgress?: (done: number, total: number) => void, base = ""): Promise<{ blob: Blob; name: string; rows: number }> {

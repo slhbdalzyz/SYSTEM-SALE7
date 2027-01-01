@@ -7,6 +7,7 @@ import { checkOwnerPassword } from "../routes/reset";
 import { authenticate, HttpError, requireRole } from "../auth";
 import type { LocalBackups } from "./backup";
 import type { LocalLicense } from "./license";
+import type { NewOwner } from "./move-in";
 import { daysLeft, graceDays, localLimit, localTills, subState } from "../billing";
 
 export interface LocalOptions {
@@ -14,6 +15,8 @@ export interface LocalOptions {
   stop: () => void;
   backups?: LocalBackups;
   restore?: (file: Buffer, password: string | null) => Promise<void>;
+  /** Brings the shop over from the online edition's backup file. */
+  moveFromCloud?: (file: Buffer, owner: NewOwner) => Promise<void>;
   /** Puts an empty database in place of this one (the old one is kept aside), for a fresh start. */
   wipe?: () => Promise<void>;
   license?: LocalLicense;
@@ -140,6 +143,28 @@ export async function localRoutes(app: FastifyInstance, opts: LocalOptions) {
       if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, "اختار ملف النسخة");
       const password = req.headers["x-backup-password"] ? decodeURIComponent(String(req.headers["x-backup-password"])) : null;
       await restore(req.body, password);
+      return { ok: true };
+    });
+
+    /**
+     * The shop moves here from the online edition: its backup file (.ndjson.gz), and the password and
+     * PIN the owner will use on this computer, because a backup never holds any. On the first run, or
+     * later in place of what is here (which is backed up first).
+     */
+    raw.post("/local/move-in", { bodyLimit: MAX_BACKUP }, async (req) => {
+      if (!opts.moveFromCloud) throw new HttpError(404, "غير متاح");
+      const replacing = await shopExists();
+      if (replacing) await ownerOnly(req);
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, "اختار ملف النسخة");
+      let given: unknown;
+      try {
+        given = JSON.parse(decodeURIComponent(String(req.headers["x-owner"] ?? "")));
+      } catch {
+        throw new HttpError(400, "بيانات غير صحيحة");
+      }
+      const owner = z.object({ email: z.string().email().max(200), password: z.string().min(8).max(200), pin: z.string().regex(/^\d{4,8}$/) }).parse(given);
+      if (replacing) await backups.run();
+      await opts.moveFromCloud(req.body, owner);
       return { ok: true };
     });
   });

@@ -21,6 +21,8 @@ import { PgliteDb, pgliteParsers } from "../pglite-db";
 import { localRoutes } from "./routes";
 import { BackupError, copyBeforeUpdate, LocalBackups, open } from "./backup";
 import { LocalLicense, readMachineId } from "./license";
+import { migrateLocal as migrate } from "./migrate";
+import { moveIn, type NewOwner } from "./move-in";
 import { lanAddresses, readNetwork, saveNetwork, serveWeb, startFinder } from "./network";
 
 const dataDir: string = process.env.POS_DATA_DIR ?? "";
@@ -94,28 +96,28 @@ const dbDir = path.join(dataDir, "db");
 if (existsSync(dbDir) && pending(migrationsDir, dbDir)) copyBeforeUpdate(root, dbDir);
 
 let pg = await PGlite.create(dbDir, { parsers: pgliteParsers });
-await migrate(pg, migrationsDir);
+await migrate(pg, migrationsDir, path.join(dataDir, "migrations.applied"));
 const db = new PgliteDb(pg);
 
 const backups = new LocalBackups(root, dataDir, () => db.exclusive(async () => Buffer.from(await (await pg.dumpDataDir("gzip")).arrayBuffer())));
 
-/** Puts the database from a backup file in place of this one. The one it replaces is kept aside. */
-async function restore(file: Buffer, password: string | null) {
-  const packed = open(file, password, backups.known);
+/**
+ * Puts another database in place of this one: opened (empty, or from `loadDataDir`) beside it and
+ * filled by `fill`, and swapped in only when that worked. The one it replaces is kept aside.
+ */
+async function replaceDb(fill: (fresh: PGlite) => Promise<void>, loadDataDir?: Blob) {
   const tmp = path.join(dataDir, `db-restore-${Date.now()}`);
   try {
-    const fresh = await PGlite.create(tmp, { parsers: pgliteParsers, loadDataDir: new Blob([new Uint8Array(packed)]) });
+    const fresh = await PGlite.create(tmp, { parsers: pgliteParsers, loadDataDir });
     try {
-      await migrate(fresh, migrationsDir);
-      const n = (await fresh.query<{ n: number }>(`SELECT count(*)::int AS n FROM tenants`)).rows[0].n;
-      if (!n) throw new BackupError("النسخة فاضية: ما فيهاش محل");
+      await migrate(fresh, migrationsDir, path.join(dataDir, "migrations.applied"));
+      await fill(fresh);
     } finally {
       await fresh.close();
     }
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
-    if (e instanceof BackupError) throw e;
-    throw new BackupError("الملف تالف أو مش نسخة من هذا النظام");
+    throw e;
   }
   await db.exclusive(async () => {
     await pg.close();
@@ -128,26 +130,29 @@ async function restore(file: Buffer, password: string | null) {
     db.swap(pg);
   });
   await license.apply(db);
+}
+
+/** Puts the database from a backup file in place of this one. */
+async function restore(file: Buffer, password: string | null) {
+  const packed = open(file, password, backups.known);
+  await replaceDb(async (fresh) => {
+    const n = (await fresh.query<{ n: number }>(`SELECT count(*)::int AS n FROM tenants`)).rows[0].n;
+    if (!n) throw new BackupError("النسخة فاضية: ما فيهاش محل");
+  }, new Blob([new Uint8Array(packed)])).catch((e) => {
+    throw e instanceof BackupError ? e : new BackupError("الملف تالف أو مش نسخة من هذا النظام");
+  });
   console.log("restored a backup");
+}
+
+/** Brings the shop over from the online edition's backup file (see move-in.ts). */
+async function moveFromCloud(file: Buffer, owner: NewOwner) {
+  await replaceDb((fresh) => moveIn(new PgliteDb(fresh) as unknown as Db, file, owner, db as unknown as Db));
+  console.log("moved in from the online edition");
 }
 
 /** Puts an empty database in place of this one, for «إعادة ضبط». The one it replaces is kept aside. */
 async function wipe() {
-  const tmp = path.join(dataDir, `db-fresh-${Date.now()}`);
-  const fresh = await PGlite.create(tmp, { parsers: pgliteParsers });
-  await migrate(fresh, migrationsDir);
-  await fresh.close();
-  await db.exclusive(async () => {
-    await pg.close();
-    const aside = path.join(root, "backups", "replaced");
-    mkdirSync(aside, { recursive: true });
-    renameSync(dbDir, path.join(aside, `db-${Date.now()}`));
-    for (const old of readdirSync(aside).sort().slice(0, -3)) rmSync(path.join(aside, old), { recursive: true, force: true });
-    renameSync(tmp, dbDir);
-    pg = await PGlite.create(dbDir, { parsers: pgliteParsers });
-    db.swap(pg);
-  });
-  await license.apply(db);
+  await replaceDb(async () => undefined);
   console.log("started again with an empty database");
 }
 
@@ -174,6 +179,7 @@ await app.register(localRoutes, {
   stop: () => void stop("asked"),
   backups,
   restore,
+  moveFromCloud,
   wipe,
   license,
   network: { get: () => ({ lan: readNetwork(dataDir).lan, port, addresses: lanAddresses(), web: !!webDir }), set: (lan) => networkCtl.set(lan) },
@@ -271,20 +277,3 @@ function pending(dir: string, dbDir: string) {
   return readdirSync(dir).some((f) => f.endsWith(".sql") && !have.includes(f));
 }
 
-/** Applies the SQL files in order, each once, each in one transaction. */
-async function migrate(pg: PGlite, dir: string) {
-  await pg.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
-  const done = new Set((await pg.query<{ name: string }>(`SELECT name FROM schema_migrations`)).rows.map((r) => r.name));
-  for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
-    if (done.has(file)) continue;
-    const sql = readFileSync(path.join(dir, file), "utf8");
-    await pg.transaction(async (tx) => {
-      await tx.exec(sql);
-      await tx.query(`INSERT INTO schema_migrations (name) VALUES ($1)`, [file]);
-    });
-    console.log(`applied ${file}`);
-  }
-  // Remembered outside the database, so the next start can tell an update is coming before opening it.
-  const all = (await pg.query<{ name: string }>(`SELECT name FROM schema_migrations ORDER BY name`)).rows.map((r) => r.name);
-  writeFileSync(path.join(dataDir, "migrations.applied"), all.join("\n"));
-}
