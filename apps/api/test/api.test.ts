@@ -908,8 +908,10 @@ describe("the owner's phone: dashboard, alerts, expenses, backup", () => {
     await call("POST", "/expenses", t, { storeId: store, category: "إيجار", amountMinor: 500000, spentOn: `${day.slice(0, 7)}-01` });
     expect((await call("POST", "/expenses", till, { storeId: store, category: "x", amountMinor: 1, spentOn: day })).status).toBe(403);
     const d = (await call("GET", "/dashboard", t)).body;
+    // On the first of the month the rent, spent on the 1st, is also today's.
+    const todayExpenses = day.endsWith("-01") ? 515000 : 15000;
     // 11 bags sold at 10.000, less 5.000 in discounts; each bag cost 7.000.
-    expect(d.today).toMatchObject({ totalMinor: 105000, salesCount: 6, profitMinor: 105000 - 77000, expensesMinor: 15000, netMinor: 105000 - 77000 - 15000 });
+    expect(d.today).toMatchObject({ totalMinor: 105000, salesCount: 6, profitMinor: 105000 - 77000, expensesMinor: todayExpenses, netMinor: 105000 - 77000 - todayExpenses });
     expect(d.month.expensesMinor).toBe(515000);
     expect(d.month.netMinor).toBe(d.month.profitMinor - 515000);
     expect(d.week).toHaveLength(7);
@@ -920,7 +922,7 @@ describe("the owner's phone: dashboard, alerts, expenses, backup", () => {
     const e = (await call("GET", `/expenses?month=${day.slice(0, 7)}`, t)).body;
     expect(e.totalMinor).toBe(515000);
     await call("POST", `/expenses/${e.expenses.find((x: { category: string }) => x.category === "كهرباء").id}/delete`, t);
-    expect((await call("GET", "/dashboard", t)).body.today.expensesMinor).toBe(0);
+    expect((await call("GET", "/dashboard", t)).body.today.expensesMinor).toBe(todayExpenses - 15000);
   });
 
   it("backs up the whole shop page by page, without secrets, for the owner or an allowed till", async () => {
